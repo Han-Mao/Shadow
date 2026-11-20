@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import logging
 import re
 import subprocess
 import threading
@@ -17,6 +18,8 @@ from pathlib import Path
 from typing import Iterator
 
 from models.action import DURATION_RANGE_MS  # noqa: F401 - re-export，老导入路径继续有效
+
+logger = logging.getLogger(__name__)
 
 from .controller import (
     READ_ONLY_OPERATIONS,

@@ -1442,7 +1442,6 @@ def get_task(task_id: str, request: Request):
     if task is None and task_store.is_corrupt(task_id) and may_observe_recovery(request):
         return recovery_error_payload(task_id)
     task = require_task_access(task_id, request)
-    principal = current_principal(request)
     payload = task.model_dump(mode="json")
     payload["plan_progress"] = task.plan_progress()
     pending = runtime.pending_confirmation(task_id)

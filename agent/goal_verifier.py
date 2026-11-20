@@ -257,7 +257,7 @@ def _check_declarations(
         elif key in _TEXT_KEYS:
             if ui_text is None:
                 checks[key] = "声明 %s / 实际 无 UI 树" % expected
-                unverifiable.append(f"text（没有 UI 树可比对）")
+                unverifiable.append("text（没有 UI 树可比对）")
             elif expected.lower() in ui_text:
                 checks[key] = f"声明 {expected} / 实际 命中"
             else:

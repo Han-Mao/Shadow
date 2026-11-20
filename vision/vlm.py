@@ -16,6 +16,7 @@ import httpx
 
 from models.action import COMPLETION_ACTION_TYPES, Action, ActionRisk, ActionType, Decision, Point
 from models.task_plan import TaskPlan
+from models.task_relation import TaskRelationResult
 
 from . import elements
 

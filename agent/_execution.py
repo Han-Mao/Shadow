@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from typing import TYPE_CHECKING
 
 from device.pool import storage_hint
 from device.session import DeviceBusyError, DeviceSession
@@ -48,6 +49,12 @@ from storage.event_log import (
 from . import executor, observer, planner, reconciliation, verifier
 from .digest import build_digest
 from .planner import ReplanContext
+
+if TYPE_CHECKING:
+    # `SafePoint` 定义在 `agent/runtime.py`，而 runtime 反过来 import 本模块
+    # （这里是它的 mixin），所以只能放进 TYPE_CHECKING——运行时用引号注解，
+    # 类型检查器/IDE 仍然能跳转。
+    from .runtime import SafePoint
 from .risk_gate import ActionRiskGate, RiskContext
 from ._runtime_types import LOOP_REPEAT_THRESHOLD, RunOutcome, RuntimeState
 

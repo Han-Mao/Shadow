@@ -59,6 +59,19 @@ from storage.event_log import (
     EventLog,
 )
 
+# ⚠️ 下面这几个「看起来没用上」的模块导入**不要删**（V2.7 P2-1 拆 mixin 之后它们
+# 在本文件里确实不再被引用，所以任何 organize-imports / lint 都会想把它们清掉）。
+#
+# 它们是**给外部打桩的再导出面**：测试与演示脚本通过 `runtime_mod.planner`、
+# `runtime_mod.observer`、`runtime_mod.executor`、`runtime_mod.verifier`、
+# `runtime_mod.goal_verifier` 这五个属性替换实现，例如
+#
+#     runtime_mod.planner.plan_next_action = fake_plan_next      # 离线 demo
+#     monkeypatch.setattr(runtime_mod.observer, "observe", ...)  # 全量测试
+#
+# 删掉任何一行，外部拿到的就是 `AttributeError`，而且报错位置在测试/脚本里、
+# 看起来与这里无关。`reconciliation` / `ActionRiskGate` / `RiskContext` 等
+# 其余几十个名字是拆分时留下的死导入，可以在单独一轮清理中删掉——**但这五个不行**。
 from . import executor, goal_verifier, observer, planner, reconciliation, verifier
 from .planner import ReplanContext
 from .risk_gate import ActionRiskGate, RiskContext
