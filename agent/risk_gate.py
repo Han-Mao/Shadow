@@ -37,6 +37,7 @@ from models.action import (
     risk_rank,
     strictest,
 )
+from models.policy import Enforcement, ForbiddenHit, check as check_forbidden
 from models.semantic import SemanticRole, infer_role, semantic_for, sensitive_content
 from vision import target as target_evidence
 
@@ -93,6 +94,32 @@ class RiskAssessment:
     而盲点时对危险的估算是偏低的。
     """
 
+    forbidden: ForbiddenHit | None = None
+    """命中的硬红线（`models.policy`）。`None` = 没踩线。
+
+    与 `effective` 是**两个维度**：`effective` 说「有多危险」，这个说「这个动作
+    根本不该由 Agent 代做」。命中的动作风险等级仍然记 DANGEROUS（审计要看真实的
+    严重度），但处置变成 DENY——**不问人，直接换做法**。
+    """
+
+    @property
+    def enforcement(self) -> Enforcement:
+        """这次动作该怎么处置（三态）。
+
+        判定顺序不能换：硬红线先问。它比「风险多高」更基础——踩线的动作即使
+        风险算出来只有 CAUTION（比如红线是按包名配的），也仍然不许做。
+        """
+        if self.forbidden is not None:
+            return Enforcement.DENY
+        if self.effective is ActionRisk.DANGEROUS:
+            return Enforcement.APPROVE
+        return Enforcement.ALLOW
+
+    @property
+    def is_denied(self) -> bool:
+        """踩了硬红线：连人工批准都不给口子。"""
+        return self.enforcement is Enforcement.DENY
+
     @property
     def unresolved_target(self) -> bool:
         """本该有目标证据、但没拿到（UI 树缺失 / 解析失败 / 匹配不到）。"""
@@ -100,13 +127,20 @@ class RiskAssessment:
 
     @property
     def requires_confirmation(self) -> bool:
-        """危险动作必须经人工确认，不能静默执行。"""
-        return self.effective is ActionRisk.DANGEROUS
+        """危险动作必须经人工确认，不能静默执行。
+
+        **改造后语义**：只有 APPROVE 才问人。踩硬红线的动作是 DENY，不再是
+        「等确认」——改造前它会是 True（因为风险是 DANGEROUS），于是给出一个
+        「人批准就能过」的口子，而那正是本次要堵的洞。
+        """
+        return self.enforcement is Enforcement.APPROVE
 
     def describe(self) -> str:
         parts = [f"effective={self.effective.value}", f"policy={self.policy.value}"]
         if self.model is not ActionRisk.SAFE:
             parts.append(f"model={self.model.value}")
+        if self.forbidden is not None:
+            parts.append(f"enforcement=deny（硬红线 {self.forbidden.describe()}）")
         if self.downgrade_blocked:
             parts.append("模型降级被拒")
         if self.unresolved_target:
@@ -128,6 +162,19 @@ class ActionRiskGate:
         model = action.model_risk()
         declared = action.declared_risk()
         effective = strictest(policy, model)
+
+        # ---- 硬红线（三态的第三档）----
+        #
+        # 放在「风险算完之后、降级判定之前」：踩线的动作风险仍然要如实算出来，
+        # 只是处置不再是「问人」。**风险等级一律抬到 DANGEROUS**——审计要看真实的
+        # 严重度，不能因为「反正会被拒」就把它记成 CAUTION，那会让事后复盘
+        # 低估这件事的严重性。
+        screen_sensitive = _is_sensitive_package(context) or bool(_screen_sensitivity_hint(context))
+        forbidden = check_forbidden(action, screen_sensitive=screen_sensitive)
+        if forbidden is not None:
+            effective = ActionRisk.DANGEROUS
+            reasons = (*reasons, f"命中硬红线（{forbidden.describe()}）")
+
         # 只有**明确声明**了更低的风险才算降级尝试。
         # 把「模型没表态」也算成降级的话，每个动作都会报一次警，
         # 真正的降级尝试就淹没在噪声里了。
@@ -145,7 +192,11 @@ class ActionRiskGate:
             )
             reasons = (*reasons, f"模型声明 {model.value}，低于策略下限 {policy.value}，已拒绝降级")
 
-        if effective is ActionRisk.DANGEROUS:
+        if forbidden is not None:
+            # error 而不是 info：这一档是「任务做不到」而不是「等用户点一下」，
+            # 排障时要能一眼从日志里分出来。
+            logger.error("命中硬红线，动作被拒绝（连人工批准也不放行）：%s", forbidden.describe())
+        elif effective is ActionRisk.DANGEROUS:
             logger.info("判定为危险动作（需人工确认）：%s", "；".join(reasons) or "类型策略")
 
         return RiskAssessment(
@@ -155,6 +206,7 @@ class ActionRiskGate:
             downgrade_blocked=downgrade_blocked,
             reasons=tuple(reasons),
             target_resolution=resolution.value,
+            forbidden=forbidden,
         )
 
     @staticmethod

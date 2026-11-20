@@ -97,6 +97,15 @@ class RuntimeState:
     recent_actions: deque[Action] = field(default_factory=lambda: deque(maxlen=LOOP_WINDOW))
     failed_strategies: list[str] = field(default_factory=list)
     denied_fingerprints: set[str] = field(default_factory=set)
+
+    forbidden_hits: int = 0
+    """连续几次决策都要求执行**踩硬红线**的动作（`models.policy` 的 DENY 档）。
+
+    与 `denied_fingerprints` 刻意分开：那个记的是「用户否决过这个动作」，会被
+    持久化进任务、恢复后仍然有效；这个只是「这一轮已经劝退了几次」，是内存里的
+    抑制计数器，用来给「换做法」设一个上界——否则模型可以永远提同一个被禁动作，
+    而每次都要多花一次 Re-plan 的模型调用。
+    """
     pending_confirmation: Action | None = None
     # 人工放行凭据（V2.7 P0-2）：绑定到**具体那一个动作**，不是「下一个危险动作」。
     # 原来的 `approved_dangerous: bool` 只要为真就放行随后任何危险动作——批准「付款」
