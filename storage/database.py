@@ -32,11 +32,14 @@ connect 自己的文件时，这在物理上就做不到。所以连接由 `Data
 """
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Sequence
+
+logger = logging.getLogger(__name__)
 
 # 连接级的 PRAGMA。放在这里而不是散在各 store：它们是**整个数据库**的属性，
 # 不是某个表的属性。
@@ -144,10 +147,26 @@ class Database:
                 yield self
             except BaseException:
                 self._depth = 0
-                self.conn.execute("ROLLBACK")
+                self._rollback_quietly(original="事务体抛出异常")
                 raise
             self._depth = 0
-            self.conn.execute("COMMIT")
+            try:
+                self.conn.execute("COMMIT")
+            except BaseException:
+                # COMMIT 失败时事务**仍然开着**（SQLite 不会替你回滚），而 `_depth`
+                # 已经是 0，整个对象看起来一切正常。后果很具体：这个连接之后每一次
+                # `BEGIN IMMEDIATE` 都报 `cannot start a transaction within a
+                # transaction`，于是**所有**任务写入、事件、检查点全部失败，直到进程
+                # 重启——而错误信息里完全看不出根因是「很久以前有一次 COMMIT 失败」。
+                #
+                # 能触发 COMMIT 失败的现实条件：磁盘满、`busy_timeout` 到点、
+                # WAL checkpoint 失败、I/O 错误。都不是「不可能发生」。
+                self._rollback_quietly(original="COMMIT 失败")
+                raise
+
+    def _rollback_quietly(self, *, original: str) -> None:
+        """尽力回滚，**绝不**用回滚异常覆盖原始异常（实现见模块级同名函数）。"""
+        _rollback_quietly(self.conn, original=original)
 
     def close(self) -> None:
         with self._lock:
@@ -162,6 +181,19 @@ def connect(target: "str | Path") -> Database:
     return Database(target)
 
 
+def _rollback_quietly(conn: sqlite3.Connection, *, original: str) -> None:
+    """尽力回滚，**绝不**用回滚异常覆盖原始异常。
+
+    原来两处都直接 `conn.execute("ROLLBACK")`：回滚本身再失败时，抛出去的是
+    `OperationalError: cannot rollback - no transaction is active` 之类的次生异常，
+    真正的根因（磁盘满、约束冲突…）被替换掉了——排查时看到的永远是错的那个。
+    """
+    try:
+        conn.execute("ROLLBACK")
+    except Exception as exc:  # noqa: BLE001 - 回滚失败只能记下来，不能顶替原异常
+        logger.error("%s，且回滚也失败（连接可能已不可用）：%s", original, exc)
+
+
 @contextmanager
 def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """兼容早期调用点的自由函数：对**裸连接**开一个事务（不重入）。
@@ -172,6 +204,12 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     try:
         yield conn
     except BaseException:
-        conn.execute("ROLLBACK")
+        _rollback_quietly(conn, original="事务体抛出异常")
         raise
-    conn.execute("COMMIT")
+    try:
+        conn.execute("COMMIT")
+    except BaseException:
+        # 与 `Database.transaction()` 同一个坑：COMMIT 失败后事务仍然开着，
+        # 不回滚的话这个连接之后的每次 BEGIN 都会报嵌套事务错误。
+        _rollback_quietly(conn, original="COMMIT 失败")
+        raise
