@@ -80,8 +80,15 @@ def install_stubs(tmp: Path) -> None:
 
     def fake_plan_next(
         instruction, screenshot_path, ui_tree=None, history=None, plan=None, current_step=None,
-        plan_context="",
+        plan_context="", progress_digest="",
     ):
+        """签名必须与 `planner.plan_next_action` 一致。
+
+        它长过两次（`plan_context` v4.3、`progress_digest` 上下文压缩），而这个 stub
+        用的是**位置参数**——少一个就会 TypeError，然后被 `_decide` 兜成「规划失败 →
+        Re-plan」，表现成「任务照常完成但走了另一条路」。演示脚本里这种静默绕路最坑：
+        它看着是成功，实际把要演示的那条链路（常规决策）整个跳过了。
+        """
         if "微信" in instruction:
             return Decision(action=Action(type=ActionType.DONE, reason="微信任务完成"))
 
