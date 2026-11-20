@@ -46,6 +46,7 @@ from storage.event_log import (
 )
 
 from . import executor, observer, planner, reconciliation, verifier
+from .digest import build_digest
 from .planner import ReplanContext
 from .risk_gate import ActionRiskGate, RiskContext
 from ._runtime_types import LOOP_REPEAT_THRESHOLD, RunOutcome, RuntimeState
@@ -72,6 +73,19 @@ MAX_STALE_OBSERVATIONS = 3
 
 # TOCTOU 复查读焦点的超时预算。比一次完整采集短得多——它只是 dumpsys window。
 TOCTOU_TIMEOUT_SECONDS = 4.0
+
+# ---- 硬红线（DENY 档）----
+#
+# 连续这么多次「决策出来的动作踩了硬红线」就判任务失败，而不是继续换做法。
+#
+# 为什么给上界：拒绝一次之后我们让模型换做法（走 Re-plan），而每次 Re-plan 都是一次
+# 带截图的模型调用。模型如果一直想起那条被禁的路，就会变成「拒绝 → replan → 又想起
+# → 再拒绝」的昂贵空转。到上界就明确失败并说清原因——**这个任务不能用这种方式完成**
+# 是一个结论，不该靠反复尝试去发现。
+#
+# 取 2（而不是 1）的理由：第一次踩线很可能只是模型没想到别的路（它想直接输卡号，
+# 而页面上其实有「选择已有卡」）；给它一次改正机会是值得的，但只给一次。
+MAX_FORBIDDEN_HITS = 2
 
 
 class ExecutionMixin:
@@ -470,15 +484,77 @@ class ExecutionMixin:
                     downgrade_blocked=assessment.downgrade_blocked,
                     reason=assessment.describe(),
                     target=self._action_target(action),
+                    element_id=action.element_id,
                     # V3.1 P1-4：目标证据状态进审计。事件流能回答「这次点击是不是在盲点」，
                     # 而不是只留一句「effective=caution」让人猜。
                     target_resolution=assessment.target_resolution,
                     unresolved_target=assessment.unresolved_target,
+                    # 三态处置（借鉴 AgentScope 2.0 的 permission 三态）：allow / approve / deny。
+                    # 审计要能直接筛出「被硬红线拒绝」的记录，而不必从 effective=dangerous
+                    # 里再猜「这条到底问没问人」。
+                    enforcement=assessment.enforcement.value,
+                    forbidden=(
+                        assessment.forbidden.rule if assessment.forbidden is not None else ""
+                    ),
                 )
                 if failed is not None:
                     return self._degrade(
                         task, state, f"风险判定事件写盘失败，停止副作用：{failed}"
                     )
+
+            # ---- 硬红线（DENY）：连人工批准都不给口子 ----
+            #
+            # 与「危险动作」的区别不是严重度，而是**信任缺口**：这些动作 Agent 无法核实
+            # 自己正在对谁做（输入框属于哪个应用、页面是不是钓鱼页、目标节点是否读错），
+            # 而副作用一旦发生就收不回来。人点一下批准修不好这个缺口，所以不给这个口子。
+            #
+            # 拒绝之后**不直接判任务失败**：模型很可能只是没想到别的路（它想直接输卡号，
+            # 而页面上其实有「选择已有卡」）。所以把原因写进 `pending_replan_reason`，
+            # 下一轮 `_think` 就会走 Re-plan 通道换做法——复用已有机制，不在这里
+            # 就地 replan，那样会绕过下面门禁对新动作的重新评估。
+            #
+            # 但必须有上界（MAX_FORBIDDEN_HITS）：反复要求做被禁的事，说明这个任务本身
+            # 不能用合规的方式完成。那是**一个结论**，不该靠无限重试去发现。
+            if assessment.is_denied:
+                detail = (
+                    assessment.forbidden.describe()
+                    if assessment.forbidden is not None
+                    else "未知红线"
+                )
+                state.forbidden_hits += 1
+                state.failed_strategies.append(
+                    f"该动作被硬红线拒绝（{detail}）：{self._describe_action(action)}"
+                )
+                # 清掉近期动作窗口：这不是「死循环」，别让下一轮把它误判成重复动作
+                state.recent_actions.clear()
+                logger.error(
+                    "任务 %s 的动作被硬红线拒绝（第 %d/%d 次）：%s",
+                    task.id,
+                    state.forbidden_hits,
+                    MAX_FORBIDDEN_HITS,
+                    detail,
+                )
+                if state.forbidden_hits >= MAX_FORBIDDEN_HITS:
+                    outcome = self._settle_failure(
+                        task,
+                        state,
+                        ErrorClass.FATAL,
+                        f"连续 {state.forbidden_hits} 次决策都要求执行被禁止的动作（{detail}），"
+                        "无法在违反硬红线的前提下完成",
+                    )
+                    if outcome is not None:
+                        return outcome
+                    continue
+                state.pending_replan_reason = (
+                    f"该动作被硬红线禁止：{detail}。必须换一种完全不涉及它的做法"
+                )
+                continue
+
+            # 走到这里说明这一次决策没踩红线：连续计数中断，重新计。
+            # 没有这一行，计数就变成「累计」——任务中途踩过一次线，很久之后
+            # 再踩一次就会被判成「连续两次」而直接失败，那是冤枉的。
+            if state.forbidden_hits:
+                state.forbidden_hits = 0
 
             if assessment.requires_confirmation:
                 if state.approval is not None and state.approval.matches(
@@ -893,10 +969,28 @@ class ExecutionMixin:
                 # 任务级上下文（目标 / 约束 / 完成条件，v4.3 §1）：
                 # 步骤列表只回答「走到哪了」，这三样回答「为什么走、不许怎么走」。
                 planner.format_plan_context(task),
+                # 进度摘要：补「最近 5 步」够不着的那段记忆（`agent.digest`）
+                self._progress_digest(task, state),
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("任务 %s 规划失败: %s", task.id, exc)
             return self._replan(task, state, observation, step, f"规划失败: {exc}")
+
+    def _progress_digest(self, task: Task, state: RuntimeState) -> str:
+        """生成「这一趟走过什么」的有界摘要（`agent.digest`）。
+
+        任何异常都退化为空串：摘要只是**提示**，不是判定依据。让它有能力弄挂
+        一次决策，等于给一个纯展示层赋予了否决权——那是本末倒置。
+
+        `tail(30)` 而不是全量轨迹：摘要只需要「走过的页面序列」，
+        30 条足够覆盖一次长任务的近期路径，而读全量在长任务上会变成慢操作。
+        """
+        try:
+            observations = self._trajectory.tail(task.id, 30) if self._trajectory else []
+            return build_digest(task, state, observations=observations)
+        except Exception as exc:  # noqa: BLE001 —— 摘要失败不该影响决策
+            logger.debug("任务 %s 生成进度摘要失败（忽略）：%s", task.id, exc)
+            return ""
 
 
     def _replan(
@@ -987,6 +1081,9 @@ class ExecutionMixin:
             # 只记动作类型的话，回放时看不出它当时点在哪、输入了什么
             fingerprint=action.fingerprint,
             target=self._action_target(action),
+            # 定位方式是「元素编号」时单独记一份：`target` 可能是空的，
+            # 只有编号才能回答「它当时想点哪个控件」（回放要用）。
+            element_id=action.element_id,
             value=action.value,
             reason=action.reason,
         )
@@ -1287,4 +1384,7 @@ class ExecutionMixin:
             if hasattr(action.target, "model_dump")
             else action.target
         )
-        return f"{action.type.value} target={target} value={action.value!r}"
+        # 元素编号要单独写出来：`target` 为空、只有编号的动作，若只打印 target
+        # 会变成 `tap target=None`——事后完全看不出它当时想点哪个控件。
+        element = f" element_id={action.element_id}" if action.element_id is not None else ""
+        return f"{action.type.value}{element} target={target} value={action.value!r}"

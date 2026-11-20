@@ -619,6 +619,15 @@ class ConfirmRequest(BaseModel):
 class ActionRequest(BaseModel):
     type: str
     target: Point | str | None = None
+    element_id: int | None = None
+    """UI 树里可点击元素的编号（1-based，见 `vision.elements`）。
+
+    手工调 `/actions` 时一般不用它——脚本更自然的是给坐标或文本。
+    但字段留着有两个理由：① 从事件流里复制一个 Agent 动作回放时，
+    编号是**唯一**能精确复原「它当时点的是哪个控件」的信息（target 可能是空的）；
+    ② 与 `models.action.Action` 的字段保持一致，避免「同一个动作在两条路径上
+    字段不同」这种以后必然踩的坑。
+    """
     value: str | None = None
     device_serial: str | None = None
 
@@ -769,6 +778,21 @@ def _dangerous_refusal(assessment: RiskAssessment) -> str:
     )
 
 
+def _forbidden_refusal(assessment: RiskAssessment) -> str:
+    """硬红线的拒绝文案。**必须与「危险动作」分开说**。
+
+    危险动作指路「去 /tasks 走确认流程」，因为人批准就能做；
+    硬红线是连人批准都不给口子——指同一条路，等于让调用方去走一个
+    永远不可能成功的流程，然后反复重试。
+    """
+    hit = assessment.forbidden
+    why = hit.describe() if hit is not None else "未知红线"
+    return (
+        f"该动作命中硬红线，无论是否人工批准都不会执行（{why}）。"
+        "请改用不涉及它的做法。"
+    )
+
+
 @contextlib.contextmanager
 def _execution_guard(execution: ActionExecution, settle):
     """异常路径统一补记执行记录（V4 §一）。
@@ -840,7 +864,14 @@ def run_manual_action(
     ) as device:
         # 第一轮：不带上下文。零成本，而且**不碰设备**——设备不可用时该给 403，
         # 而不是先观察失败、再给一个把责任推给设备的误导性 502。
+        #
+        # 硬红线必须**先于** `requires_confirmation` 判：deny 的 action 现在
+        # `requires_confirmation` 为 False（那正是本次改造的目的——不问人），
+        # 若只留下面那个分支，踩线的动作就会在这条手工路径上**被静默放行**。
         assessment = ActionRiskGate.assess(action)
+        if assessment.is_denied:
+            _refuse_execution(execution, assessment, device=session_item.serial)
+            raise HTTPException(status_code=403, detail=_forbidden_refusal(assessment))
         if assessment.requires_confirmation:
             _refuse_execution(execution, assessment, device=session_item.serial)
             raise HTTPException(status_code=403, detail=_dangerous_refusal(assessment))
@@ -853,6 +884,9 @@ def run_manual_action(
             action,
             context=RiskContext.from_observation(pre, instruction=MANUAL_ACTION_TASK_ID),
         )
+        if assessment.is_denied:
+            _refuse_execution(execution, assessment, device=session_item.serial)
+            raise HTTPException(status_code=403, detail=_forbidden_refusal(assessment))
         if assessment.requires_confirmation:
             _refuse_execution(execution, assessment, device=session_item.serial)
             raise HTTPException(status_code=403, detail=_dangerous_refusal(assessment))
@@ -1215,7 +1249,9 @@ def execute_action(req: ActionRequest, request: Request, device_serial: str | No
     except ValueError:
         raise HTTPException(status_code=400, detail=f"未知 action_type: {req.type}")
     try:
-        action = Action(type=action_type, target=req.target, value=req.value)
+        action = Action(
+            type=action_type, target=req.target, element_id=req.element_id, value=req.value
+        )
     except ValidationError as exc:
         raise HTTPException(status_code=400, detail=f"Action 参数非法: {exc}") from exc
 

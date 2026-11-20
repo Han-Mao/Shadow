@@ -94,11 +94,16 @@ def plan_next_action(
     plan: list[TaskStep] | None = None,
     current_step: TaskStep | None = None,
     plan_context: str = "",
+    progress_digest: str = "",
 ) -> Decision:
     """路线 A + 路线 B：由 VLM 根据截图、UI 树与当前步骤决定下一步做什么。
 
     `plan_context` 是任务级的目标 / 约束 / 完成条件（v4.3 §1 的 `TaskPlan` 三要素）
     ——步骤列表只回答「走到哪了」，这三样回答「为什么走、不许怎么走」。
+
+    `progress_digest` 是「这一趟已经走过什么」的有界摘要（`agent.digest`）：
+    走过的页面、失败过的做法、预算消耗。它是**长任务不丢上下文**的那一半——
+    `history` 只有最近几步，而摘要能一直追溯到开头。
     """
     return vlm.decide_next_action(
         instruction,
@@ -108,6 +113,7 @@ def plan_next_action(
         format_plan(plan),
         current_step.goal if current_step else "",
         plan_context,
+        progress_digest,
     )
 
 
