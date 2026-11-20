@@ -39,11 +39,7 @@ from typing import Any
 
 import httpx
 
-from .android import (
-    AndroidBridge,
-    AndroidBridgeError,
-    AndroidServiceUnavailable,
-)
+from .android import AndroidBridgeError, AndroidServiceUnavailable
 
 logger = logging.getLogger(__name__)
 

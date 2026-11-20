@@ -33,7 +33,6 @@ from device.session import DeviceSession
 from models.exceptions import DeviceUnavailableError, PersistenceError
 from models.execution_mode import ExecutionMode
 from models.task import (
-    PAUSED_BY_PREEMPTION,
     PAUSED_BY_USER,
     Task,
     TaskEvent,

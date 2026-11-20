@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import agent.runtime as runtime_mod  # noqa: E402
-from agent.runtime import AgentRuntime, RunOutcome  # noqa: E402
+from agent.runtime import AgentRuntime  # noqa: E402
 from agent.scheduler import TaskScheduler  # noqa: E402
 from agent.task_manager import TaskManager  # noqa: E402
 from agent.verifier import Verification  # noqa: E402
@@ -32,7 +32,7 @@ from device.session import DeviceSession  # noqa: E402
 from models.action import Action, ActionType, Decision, Point  # noqa: E402
 from models.state import Observation, StepOutcome  # noqa: E402
 from models.budget import TaskBudget
-from models.task import Task, TaskPriority  # noqa: E402
+from models.task import TaskPriority  # noqa: E402
 from storage import CheckpointStore, TaskStore, TrajectoryStore  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")

@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 
 from models.state import Observation
-from models.task import Task, TaskEvent, TaskStatus
+from models.task import Task, TaskEvent
 from models.task_step import StepStatus, TaskStep
 from storage.event_log import CONFIRMED, GOAL_CONFIRMED, GOAL_REJECTED, GOAL_REQUESTED, WAITING
 

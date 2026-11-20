@@ -54,7 +54,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import goal_policy
 from .goal_policy import TaskProfile
 
 

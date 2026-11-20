@@ -17,7 +17,7 @@ from models.task import Task
 from storage.event_log import RECONCILED
 
 from . import reconciliation
-from ._runtime_types import RunOutcome, RuntimeState
+from ._runtime_types import RuntimeState
 
 logger = logging.getLogger(__name__)
 

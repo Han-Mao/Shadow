@@ -18,13 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .task import (
-    ACTIVE_STATUSES,
-    ALLOWED_TRANSITIONS,
-    TERMINAL_STATUSES,
-    Task,
-    TaskStatus,
-)
+from .task import ALLOWED_TRANSITIONS, TERMINAL_STATUSES, Task, TaskStatus
 
 
 @dataclass(frozen=True)

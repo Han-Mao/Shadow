@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import logging
 from enum import Enum
-from pathlib import Path
 
 from models.checkpoint import Checkpoint
 from models.state import Observation

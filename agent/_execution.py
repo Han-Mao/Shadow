@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from device.pool import storage_hint
 from device.session import DeviceBusyError, DeviceSession
-from models.action import Action, ActionType, ActionRisk, ActionEffectStatus, Decision
+from models.action import Action, ActionRisk, ActionEffectStatus, Decision
 from models.checkpoint import Checkpoint
 from models.exceptions import PersistenceError
 from models.execution import (

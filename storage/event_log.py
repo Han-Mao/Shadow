@@ -36,7 +36,6 @@ import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 
 from models.exceptions import PersistenceError
 
