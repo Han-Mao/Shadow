@@ -59,7 +59,7 @@ API → TaskManager → Classifier → Scheduler → AgentRuntime → Vision / D
 | `agent/verifier.py` | `verify_action` 83 · `_no_independent_evidence` 250 | 多级验证，产出三层事实 |
 | `agent/evidence.py` | `EvidenceLevel` 33 · `screen_delta` 149 · `success_evidence` 218 | 本地证据链 |
 | `agent/reconciliation.py` | `reconcile` 71 · `needs_reconciliation` 61 | 对账判定 |
-| `agent/risk_gate.py` | `ActionRiskGate.assess` 125 | 危险动作判定（**唯一入口**） |
+| `agent/risk_gate.py` | `ActionRiskGate.assess` 159 | 危险动作判定（**唯一入口**） |
 | `agent/goal_policy.py` | `resolve_mode` | 任务画像 → 完成严格度 |
 | `agent/goal_oracle.py` | `achieved_by_plan_alone` | 目标谓词 |
 | `agent/goal_verifier.py` | `verify_goal` 117 | 完成申请的独立裁定 |
@@ -322,6 +322,11 @@ POST /tasks                      api/server.py
 
 - `RISK_ASSESSED` 是**安全关键事件**：写不进 durable store 就不能继续往下走。继续意味着危险动作
   可能在没有判定记录的情况下被放行，事后审计无法回答「为什么让它过了」。
+- 三态处置（`RiskAssessment.enforcement`）：`allow` 直接做／`approve` 问人／`deny` **连人批准
+  都不给口子**。`deny` 来自 `models/policy.py` 的硬红线（凭据代输、系统级不可恢复操作），
+  它与「风险多高」是正交的：风险等级照实记 DANGEROUS，但处置不是「等确认」而是「换做法」。
+  因此 `requires_confirmation` 等价于 `enforcement == approve`，**不要再按 `effective is
+  DANGEROUS` 判断要不要问人**——踩红线的动作会因此拿到一个本不该有的放行口子。
 - 需要确认时：先看 `state.approval`（放行凭据）能否逐项匹配。匹配成功**即消费**，绝不复用。
 - 凭据绑定五个维度：`task_id` + 动作指纹 + **页面绑定指纹** + `task_version` / `plan_version` +
   `attempt_seq`（`_runtime_types.py:243` 的 `ApprovalGrant.matches`）。任一项变过就作废、重新请求确认。
@@ -573,7 +578,7 @@ goal_verifier.verify_goal(...)                          goal_verifier.py:117 →
 | 任务状态、状态迁移规则 | `models/task.py`（`TaskStatus` 20 / `TaskEvent` 41 / `ALLOWED_TRANSITIONS`） |
 | 单个任务的执行逻辑 | `agent/_execution.py` |
 | 什么情况下该停 | `agent/runtime.py:197` `safe_point` |
-| 危险动作判定 | `agent/risk_gate.py:125` `ActionRiskGate.assess` |
+| 危险动作判定 | `agent/risk_gate.py:159` `ActionRiskGate.assess` |
 | 「这步成功了没」 | `agent/verifier.py` + `agent/evidence.py` |
 | 「任务算不算完成」 | `agent/goal_verifier.py` + `goal_policy.py` + `goal_oracle.py` |
 | 效果未知怎么对账 | `agent/reconciliation.py` |

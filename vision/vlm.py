@@ -844,6 +844,10 @@ def _parse_element_id(raw: Any) -> int | None:
     if isinstance(raw, bool):
         # bool 是 int 的子类，不拦的话 `true` 会变成 1，静默点错元素
         raise VlmParseError(f"element_id 必须是整数，收到布尔值 {raw!r}")
+    if isinstance(raw, float) and not raw.is_integer():
+        # `int(3.7)` 静默变 3 —— 落在一个真实存在的元素上，于是「点错了但不报错」。
+        # 这正是编号这条路径存在的意义要避免的事，所以有小数就拒。
+        raise VlmParseError(f"element_id 必须是整数（收到小数 {raw!r}），不要四舍五入")
     try:
         value = int(raw)
     except (TypeError, ValueError) as exc:

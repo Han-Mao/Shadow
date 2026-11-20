@@ -158,7 +158,17 @@ class ActionRiskGate:
     @staticmethod
     def assess(action: Action, *, context: RiskContext | None = None) -> RiskAssessment:
         """算出动作的有效风险（effective_risk = max(policy_risk, model_risk)）。"""
-        policy, reasons, resolution = ActionRiskGate.policy_risk(action, context=context)
+        # 「这一屏有多敏感」只算一次，往下传（v5.1）。`ui_tree` 动辄几十 KB，
+        # `_screen_sensitivity_hint` 每次都要把整棵树 `lower()` 再逐个特征扫一遍；
+        # 而 `policy_risk` 内部三处 + 下面硬红线那一处问的都是同一个问题。
+        # 加硬红线之前是 2 次，加上之后变成 4 次——那种开销不会报错，只会让每一步
+        # 决策都慢一点，所以只靠测试看不出来。
+        sensitivity = _page_sensitivity(context)
+        is_sensitive_page = sensitivity[0] or bool(sensitivity[1])
+
+        policy, reasons, resolution = ActionRiskGate.policy_risk(
+            action, context=context, sensitivity=sensitivity
+        )
         model = action.model_risk()
         declared = action.declared_risk()
         effective = strictest(policy, model)
@@ -169,8 +179,7 @@ class ActionRiskGate:
         # 只是处置不再是「问人」。**风险等级一律抬到 DANGEROUS**——审计要看真实的
         # 严重度，不能因为「反正会被拒」就把它记成 CAUTION，那会让事后复盘
         # 低估这件事的严重性。
-        screen_sensitive = _is_sensitive_package(context) or bool(_screen_sensitivity_hint(context))
-        forbidden = check_forbidden(action, screen_sensitive=screen_sensitive)
+        forbidden = check_forbidden(action, screen_sensitive=is_sensitive_page)
         if forbidden is not None:
             effective = ActionRisk.DANGEROUS
             reasons = (*reasons, f"命中硬红线（{forbidden.describe()}）")
@@ -211,10 +220,21 @@ class ActionRiskGate:
 
     @staticmethod
     def policy_risk(
-        action: Action, *, context: RiskContext | None = None
+        action: Action,
+        *,
+        context: RiskContext | None = None,
+        sensitivity: tuple[bool, str] | None = None,
     ) -> tuple[ActionRisk, list[str], "target_evidence.TargetResolution"]:
-        """服务端策略风险（含上下文），返回 (等级, 依据列表, 目标解析结果)。"""
+        """服务端策略风险（含上下文），返回 (等级, 依据列表, 目标解析结果)。
+
+        `sensitivity` 是「这一屏有多敏感」的预算结果（`_page_sensitivity`）。
+        `assess()` 传进来，避免同一份结论被算好几遍；单独调用时留空即可，本函数
+        会自己算一次。
+        """
         reasons: list[str] = []
+        sensitive_package, screen_hint = (
+            sensitivity if sensitivity is not None else _page_sensitivity(context)
+        )
 
         # 1) 动作类型
         type_risk = ActionRisk.SAFE if action.type in SAFE_ACTION_TYPES else ActionRisk.CAUTION
@@ -286,7 +306,6 @@ class ActionRiskGate:
         # 所以只在那一侧取最保守的判断。
         evidence_risk = ActionRisk.SAFE
         if action.is_mutating and resolved.resolution.is_evidence_gap:
-            screen_hint = _screen_sensitivity_hint(context)
             # 「多个候选」与「一个都没找到」的处置等级一样（都是证据缺口），但**理由
             # 必须分开写**：前者是我们知道好几个候选却不知道模型指哪个，后者是根本
             # 没看到那个控件。混成一句「点在哪、点的是什么都不知道」，审计就分不清
@@ -295,11 +314,11 @@ class ActionRiskGate:
             # v4.2 §三 P1 补上的正是这一格：手机 Agent 最容易犯的错不是点不到按钮，
             # 而是**点错了那个同名按钮**。
             ambiguous = resolved.resolution is target_evidence.TargetResolution.AMBIGUOUS
-            if _is_sensitive_package(context) or screen_hint:
+            if sensitive_package or screen_hint:
                 evidence_risk = ActionRisk.DANGEROUS
                 scope = (
                     f"敏感应用（{context.package if context else ''}）"
-                    if _is_sensitive_package(context)
+                    if sensitive_package
                     else f"敏感屏（命中特征「{screen_hint}」）"
                 )
                 if ambiguous:
@@ -340,8 +359,7 @@ class ActionRiskGate:
         # 4) 页面敏感度下限：支付/银行类 App（或敏感屏）里会改页面的动作至少 CAUTION
         page_risk = ActionRisk.SAFE
         if action.is_mutating:
-            screen_hint = _screen_sensitivity_hint(context)
-            if _is_sensitive_package(context):
+            if sensitive_package:
                 page_risk = ActionRisk.CAUTION
                 reasons.append(f"当前页面属敏感应用（{context.package if context else ''}）")
             elif screen_hint:
@@ -363,14 +381,15 @@ class ActionRiskGate:
         #     备忘录也该由用户自己决定，全拦会变成噪声，然后被绕过（V3.1 P0-3）。
         content_risk = ActionRisk.SAFE
         if action.type is ActionType.TYPE:
+            # 注意 `content_hint`（写进设备的内容像什么凭据）与外层 `screen_hint`
+            # （这一屏是不是敏感屏）是两件事，别混。
             content_hint = sensitive_content(str(action.value or ""))
             if content_hint:
-                screen_hint = _screen_sensitivity_hint(context)
-                if _is_sensitive_package(context) or screen_hint:
+                if sensitive_package or screen_hint:
                     content_risk = ActionRisk.DANGEROUS
                     scope = (
                         f"敏感应用（{context.package if context else ''}）"
-                        if _is_sensitive_package(context)
+                        if sensitive_package
                         else f"敏感屏（命中特征「{screen_hint}」）"
                     )
                     reasons.append(
@@ -422,6 +441,21 @@ _TARGET_GAP_HINTS = {
     target_evidence.TargetResolution.NOT_FOUND: "UI 树里找不到该目标（页面可能已变）",
     target_evidence.TargetResolution.AMBIGUOUS: "UI 树里有多个同样匹配的元素，无法确定点的是哪一个",
 }
+
+
+def _page_sensitivity(context: RiskContext | None) -> tuple[bool, str]:
+    """「这一屏有多敏感」一次算清：(是否敏感包, 命中的屏幕特征)。
+
+    为什么要包一层：`ui_tree` 动辄几十 KB，而 `_screen_sensitivity_hint` 每次都要把
+    整棵树 `lower()` 再逐个特征扫一遍。`policy_risk` 里有三处（目标证据缺口 /
+    页面下限 / 内容风险）问的是同一个问题，V5.1 加的硬红线检查是第四处——
+    改造前一次 `assess()` 要扫四遍。这类开销不会报错、也不会变慢得看得见，
+    只会让每一步决策都慢一点，所以只能靠「只算一次并往下传」从结构上避免。
+
+    两个维度的分工不变：包名是**静态身份**，屏幕文案是**动态状态**
+    （普通 App 里也能弹起收银台，支付 App 首页也不一定在敏感操作上）。
+    """
+    return _is_sensitive_package(context), _screen_sensitivity_hint(context)
 
 
 def _is_sensitive_package(context: RiskContext | None) -> bool:

@@ -476,7 +476,9 @@ ACTIVE_STATUSES   = frozenset({QUEUED, RUNNING, PAUSED, WAITING,
 10. 死循环检测 _note_action()              连续同动作 → _replan 换策略
 11. ActionRiskGate.assess()                ★ 风险判定（唯一入口）
     └─ DANGEROUS / downgrade_blocked → 发 RISK_ASSESSED 事件（安全关键，写不下就 DEGRADED）
-    └─ requires_confirmation → 转人工（发 WAITING，等 /confirm）
+    └─ enforcement=deny（命中硬红线 models/policy.py）→ 换策略，**不转人工**
+        └─ 连续 MAX_FORBIDDEN_HITS 次仍踩线 → 判失败（这个任务没法合规完成）
+    └─ requires_confirmation（= enforcement approve）→ 转人工（发 WAITING，等 /confirm）
 12. _toctou_guard()                        执行前复查页面
 13. _execute() → executor.execute() → DeviceController.xxx()
 14. _verify()                              多级证据
