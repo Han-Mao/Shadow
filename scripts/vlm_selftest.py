@@ -35,14 +35,30 @@ def encode_image(path: pathlib.Path) -> str:
     return base64.b64encode(path.read_bytes()).decode("utf-8")
 
 
-def call(base: str, key: str, model: str, messages: list, *, timeout: float, max_tokens: int = 512):
-    """返回 (ok, 耗时秒, 正文或错误)。"""
+def call(
+    base: str,
+    key: str,
+    model: str,
+    messages: list,
+    *,
+    timeout: float,
+    max_tokens: int = 512,
+    extra: dict | None = None,
+):
+    """返回 (ok, 耗时秒, 正文或错误)。
+
+    `extra` 直接并进请求体，用于探测可选参数（如 `response_format`）——
+    这些参数一旦被端点拒绝，`vision/vlm.py` 会退化处理，但**用之前就该知道**。
+    """
+    body = {"model": model, "messages": messages, "max_tokens": max_tokens}
+    if extra:
+        body.update(extra)
     started = time.monotonic()
     try:
         resp = httpx.post(
             f"{base}/chat/completions",
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            json={"model": model, "messages": messages, "max_tokens": max_tokens},
+            json=body,
             timeout=timeout,
         )
     except Exception as exc:  # noqa: BLE001 — 自检脚本，任何异常都变成一行结论
@@ -201,6 +217,33 @@ def main() -> int:
     else:
         print(f"\n[4-6] {INFO} 没找到测试截图，跳过图文测试")
         print("        用 --image <png> 指定，或先跑一次手机截图（见脚本 phone_demo_preflight.py）")
+
+    # 这一步不依赖截图，所以放在图文分支外面——它问的是「端点认不认这个参数」，
+    # 与模型能不能看图无关。
+    print("\n[7] 结构化输出（response_format: json_schema）—— 决定 VLM_STRUCTURED_OUTPUT 怎么设")
+    probe_schema = {
+        "name": "probe",
+        "strict": False,
+        "schema": {
+            "type": "object",
+            "properties": {"result": {"type": "string", "enum": ["ok", "error"]}},
+            "required": ["result"],
+        },
+    }
+    ok5, elapsed5, out5 = call(
+        base, args.api_key, args.model,
+        [{"role": "user", "content": '只返回 JSON，不要解释：{"result": "ok"}'}],
+        timeout=args.timeout,
+        max_tokens=64,
+        extra={"response_format": {"type": "json_schema", "json_schema": probe_schema}},
+    )
+    if ok5:
+        print(f"{OK} 支持（耗时 {elapsed5:.1f}s）。默认 VLM_STRUCTURED_OUTPUT=auto 会自动用上，无需改动")
+        print(f"        返回：{out5[:120]!r}")
+    else:
+        print(f"{WARN} 不支持：{out5[:200]}")
+        print("        不影响使用——vision/vlm.py 会退化为纯文本 JSON 模式并记住。")
+        print("        想省掉每次启动的那一次试探，可设 VLM_STRUCTURED_OUTPUT=off。")
 
     print("\n" + "=" * 70)
     if problems:

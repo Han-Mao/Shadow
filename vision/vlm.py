@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import time
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,8 @@ import httpx
 
 from models.action import COMPLETION_ACTION_TYPES, Action, ActionRisk, ActionType, Decision, Point
 from models.task_plan import TaskPlan
+
+from . import elements
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +31,55 @@ RETRYABLE_STATUS_CODES = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 # 图片精度：坐标决策必须 high；计划与验证只需判断页面语义，low 足够，能省下大量 token 与延迟
 _DEFAULT_IMAGE_DETAIL = {"plan": "low", "decide": "high", "verify": "low"}
 
+# ---- 输出上限 ----
+#
+# 原来写死 512。`generate_plan` 要吐 goal + constraints + success_condition + 3-8 步
+# （每步还带 expected_state），中文很容易越过 512 token → 响应被截断 → JSON 不完整
+# → `generate_plan` 里 `except: pass` **静默返回空计划**。计划缺失只影响提示质量，
+# 所以这个 bug 不会报错，只会让任务「莫名变笨」。
+#
+# 默认提到 1024；计划单独给更宽的上限（它是一次性调用，且形状最大）。
+VLM_MAX_TOKENS = int(os.getenv("VLM_MAX_TOKENS", "1024"))
+VLM_PLAN_MAX_TOKENS = int(os.getenv("VLM_PLAN_MAX_TOKENS", "2048"))
+
+# ---- 模型降级链（借鉴 AgentScope 2.0 的 model retry + fallback）----
+#
+# 改造前只有「同一个模型重试 3 次」：主模型限流、欠费、区域故障时 3 次全废，
+# 整个任务就因一次模型故障中断。而长任务动辄几十步、每步都要模型——
+# **模型层的稳定性是任务能不能跑完的前提**，不是锦上添花。
+#
+# 配 `VLM_FALLBACK_MODEL` 即启用：主模型重试用尽 → 换备用模型再试一轮。
+# base_url / api_key 不配时沿用主模型的，所以「同网关换模型」只需一个变量，
+# 「换区域/换账号」再补另外两个。
+VLM_FALLBACK_MODEL_ENV = "VLM_FALLBACK_MODEL"
+VLM_FALLBACK_BASE_URL_ENV = "VLM_FALLBACK_BASE_URL"
+VLM_FALLBACK_API_KEY_ENV = "VLM_FALLBACK_API_KEY"
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    """一次模型调用的目标端点。主用与备用共用一个形状，调用逻辑才只有一份。"""
+
+    label: str
+    base_url: str
+    api_key: str
+    model: str
+
+
+# ---- 结构化输出（借鉴 AgentScope 2.0 的 structured output）----
+#
+# 改造前靠「prompt 里写『请仅返回 JSON』」+ `_extract_json` 正则抠三种候选。
+# 模型多句解释、少个引号、多包一层代码块，整次决策就废——而重试一次就是
+# 一次额外的模型调用（还带着一张 high detail 的截图）。
+#
+# `response_format: json_schema` 把约束挪到**解码阶段**，这类失败直接消失。
+# 但它不能无条件开：不是所有 OpenAI 兼容网关都实现了它（旧版 Ollama、部分中转
+# 服务会直接 400）。所以默认 `auto`——先带上试，被拒就退回纯文本模式并记住，
+# 本进程内不再尝试。**降级路径就是改造前的老路径**，行为完全不变。
+STRUCTURED_OUTPUT_MODE = os.getenv("VLM_STRUCTURED_OUTPUT", "auto").strip().lower()
+_STRUCTURED_OK: bool | None = None
+"""三态：None 未定 / True 该网关支持 / False 已确认不支持（本进程内不再尝试）。"""
+
 # ---- Prompt 版本（v4.5 §七 P1）----
 #
 # Agent 项目最常见的一种「莫名变差」不是模型变差，是 **prompt 漂移**——改了 prompt
@@ -40,11 +92,12 @@ _DEFAULT_IMAGE_DETAIL = {"plan": "low", "decide": "high", "verify": "low"}
 PROMPT_VERSION_PLAN = "plan_v3"
 """计划 prompt（含任务级三要素 goal/constraints/success_condition，v4.3 §1）。"""
 
-PROMPT_VERSION_DECIDE = "decide_v4"
-"""单步决策 prompt（含计划上下文与目标证据，v4.3 §1）。"""
+PROMPT_VERSION_DECIDE = "decide_v6"
+"""单步决策 prompt（含计划上下文与目标证据，v4.3 §1；v5 起用 element_id 定位；
+v6 起带上进度摘要 `agent.digest`）。"""
 
-PROMPT_VERSION_REPLAN = "replan_v1"
-"""结构化 Re-plan prompt。"""
+PROMPT_VERSION_REPLAN = "replan_v2"
+"""结构化 Re-plan prompt（v2 起带上元素编号列表，替代手段才真的可执行）。"""
 
 PROMPT_VERSION_VERIFY = "verify_v1"
 """验证 prompt（三层：dispatch / effect / goal）。"""
@@ -57,6 +110,112 @@ PROMPT_VERSION_RELATION = "relation_v1"
 def _image_detail(stage: str) -> str:
     """按阶段取图片精度，可用 VLM_DETAIL_PLAN / VLM_DETAIL_DECIDE / VLM_DETAIL_VERIFY 覆盖。"""
     return os.getenv(f"VLM_DETAIL_{stage.upper()}", _DEFAULT_IMAGE_DETAIL[stage])
+
+
+# ---- JSON Schema（结构化输出用）----
+#
+# 三条刻意的设计取舍：
+#
+# 1. **`strict: False`**。strict 模式要求所有属性都进 `required`（可选字段得显式给
+#    null），而本项目的动作字段大量依赖「视 action_type 而定」（back 没有 target，
+#    type 才有 value）。硬套 strict 会逼模型给一堆 null，反而更容易出错。
+#    strict=False 仍能约束**形状与枚举**，这才是我们要的那部分。
+# 2. **`target` / `value` 只声明 string**。prompt 里本来就要求字符串；模型历史上
+#    偶尔吐 `{"x":..,"y":..}` 对象，`_parse_action` 已经能兜住，不需要 schema 支持。
+# 3. **`required` 只放最少的那一个**。多写只会让网关更挑剔，而 `_parse_action`
+#    对缺字段本来就有明确处置（缺 action_type 才是硬错误）。
+
+_ACTION_TYPE_VALUES = [t.value for t in ActionType if t is not ActionType.DONE_REQUEST]
+"""暴露给模型的 action_type 取值。排除 DONE_REQUEST——它是 DONE 的内部别名，
+prompt 里从未出现过，放进来只会让模型有机会输出一个它看不懂的词。"""
+
+_RELATION_VALUES = ["subtask", "super_task", "unrelated", "duplicate", "interrupt"]
+"""必须与 `RELATION_PROMPT` 里的五个选项逐字一致。"""
+
+_DECISION_JSON_SCHEMA: dict[str, Any] = {
+    "name": "next_action",
+    "strict": False,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "thought": {"type": "string"},
+            "action_type": {"type": "string", "enum": _ACTION_TYPE_VALUES},
+            "element_id": {"type": "integer"},
+            "target": {"type": "string"},
+            "value": {"type": "string"},
+            "step_done": {"type": "boolean"},
+            "done": {"type": "boolean"},
+            "risk_hint": {"type": "string", "enum": ["safe", "caution", "dangerous"]},
+            "goal_evidence": {
+                "type": "object",
+                "properties": {
+                    "package": {"type": "string"},
+                    "activity": {"type": "string"},
+                    "text": {"type": "string"},
+                    "resource_id": {"type": "string"},
+                },
+            },
+        },
+        "required": ["action_type"],
+    },
+}
+
+_PLAN_JSON_SCHEMA: dict[str, Any] = {
+    "name": "task_plan",
+    "strict": False,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "goal": {"type": "string"},
+            "constraints": {"type": "array", "items": {"type": "string"}},
+            "success_condition": {"type": "string"},
+            "steps": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "goal": {"type": "string"},
+                        "expected_state": {"type": "string"},
+                    },
+                    "required": ["goal"],
+                },
+            },
+        },
+        "required": ["steps"],
+    },
+}
+
+_VERIFY_JSON_SCHEMA: dict[str, Any] = {
+    "name": "verify_result",
+    "strict": False,
+    "schema": {
+        "type": "object",
+        "properties": {
+            # 取值集合由 `VerifyResult` 决定，见下方同名定义的填充处——
+            # 不在本行直接引用，是因为此位置在该类定义之前。
+            "result": {"type": "string"},
+            "reason": {"type": "string"},
+        },
+        "required": ["result"],
+    },
+}
+
+_VERIFY_VALUES = ("ok", "error", "done")
+"""与 `VerifyResult` 逐值一致（见下方断言）。改枚举时必须同步这里。"""
+
+_RELATION_JSON_SCHEMA: dict[str, Any] = {
+    "name": "task_relation",
+    "strict": False,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "relation": {"type": "string", "enum": _RELATION_VALUES},
+            "confidence": {"type": "number"},
+            "reason": {"type": "string"},
+        },
+        "required": ["relation"],
+    },
+}
 
 
 class VlmError(RuntimeError):
@@ -83,6 +242,12 @@ class VerifyResult(str, Enum):
     OK = "ok"
     ERROR = "error"
     DONE = "done"
+
+
+# 枚举一旦改动而 schema 没跟上，模型就会被约束在一个过时的取值集合里——
+# 而那类故障（「模型永远吐不出新值」）极难从日志看出来。所以在这里钉一次。
+assert tuple(v.value for v in VerifyResult) == _VERIFY_VALUES, "schema 与 VerifyResult 枚举不同步"
+_VERIFY_JSON_SCHEMA["schema"]["properties"]["result"]["enum"] = list(_VERIFY_VALUES)
 
 
 def _encode_image(path: str | Path) -> str:
@@ -118,57 +283,15 @@ def _extract_json(text: str) -> dict[str, Any]:
     raise VlmParseError(f"无法从 VLM 响应中解析 JSON 对象: {text[:200]!r}")
 
 
-def _on_screen(node) -> bool:
-    """节点是否真的在当前屏幕上（给 `_compact_ui_tree` 做过滤用）。
+def _compact_ui_tree(ui_tree: str | None, max_nodes: int = elements.MAX_NODES) -> str:
+    """把 XML 压缩成「编号 + 标签 + 坐标」的可点击元素列表。
 
-    `find_clickable` 返回的是**深度优先的树序**，而 launcher 会把别的页面的图标
-    **预先布局在负坐标**处——它们同样 `clickable="true"`，但根本不在屏幕上。
-    `(0,0,0,0)` 那种零矩形则是 bounds 解析失败的降级结果（见 `parser._parse_bounds`）。
-    这两类都不该占用 prompt 的名额。
+    过滤与排序的理由（屏幕外元素会占满名额、树序≠视觉序）见 `vision/elements`
+    的模块说明——那是唯一实现，这里只做渲染。**不要在这里另写一份排序**：
+    模型看到的编号和第 7 号究竟对应哪个元素，必须与 `grounding.resolve_element`
+    回查时用的一致，否则点错地方且不报错。
     """
-    x1, y1, x2, y2 = node.bounds
-    if x2 <= 0 or y2 <= 0:
-        return False
-    return not (x1 == 0 and y1 == 0 and x2 == 0 and y2 == 0)
-
-
-def _compact_ui_tree(ui_tree: str | None, max_nodes: int = 40) -> str:
-    """把 XML 压缩成可点击元素列表，供 VLM 理解结构（路线 B 接入）。
-
-    **先滤掉屏幕外的、再按视觉顺序排**——这两步不是锦上添花，是取舍的核心：
-
-    2026-09-16 在真机上第一次跑任务时，模型给出
-    `target='设置图标（位于Dock栏第二个位置）'`，执行层却报
-    `未在 UI 树中找到可点击元素`。查下来根源在这里：`find_clickable` 是树序，
-    vivo 桌面的多页面图标又都带负坐标（屏幕外），于是**屏幕外的元素占满了名额**
-    ——真正可见的「设置」（Dock 栏，屏幕内）排在**第 83 位**，
-    模型压根没看到它的坐标，只好靠视觉去「描述」目标；而带位置说明的长描述
-    无法与 UI 树里的短文本（`content-desc="设置"`）精确匹配，于是两次重试全废。
-
-    所以：① 丢掉屏幕外与零矩形；② 按 `(y, x)` 排序，让「前 N 个」
-    真的等于「屏幕上最先看到的 N 个」。
-
-    `max_nodes` 取 40 是量出来的：桌面那棵树里可点击 85 个、筛掉屏幕外之后仍有
-    40+ 个，其中还夹着 `android.view.ViewGroup`、`containerForIconInFolder`
-    这类对模型无意义的容器。**实测「设置」在视觉序里排第 31 位**——名额给 30
-    时它正好被切掉，40 才稳。
-    """
-    if not ui_tree:
-        return ""
-    try:
-        from . import parser
-        root = parser.parse(ui_tree)
-        visible = [node for node in parser.find_clickable(root) if _on_screen(node)]
-        visible.sort(key=lambda node: (node.center[1], node.center[0]))
-        lines = []
-        for i, node in enumerate(visible[:max_nodes], 1):
-            label = node.text or node.content_desc or node.resource_id or node.class_name
-            x, y = node.center
-            lines.append(f"{i}. {label} [{x},{y}]")
-        return "\n".join(lines)
-    except Exception:
-        # 解析失败时返回空串，不要把异常文本当成 UI 结构塞进 prompt 误导模型
-        return ""
+    return elements.render_lines(elements.numbered_nodes(ui_tree, max_nodes))
 
 
 def build_plan_prompt(instruction: str, screenshot_path: str, ui_tree: str | None) -> str:
@@ -239,6 +362,7 @@ def build_decision_prompt(
     plan: list[str],
     current_step_goal: str = "",
     plan_context: str = "",
+    progress_digest: str = "",
 ) -> str:
     steps = "\n".join(
         f"步骤 {o['step']}: {_format_action(o.get('action'))} -> {o.get('status')} "
@@ -255,13 +379,20 @@ def build_decision_prompt(
         + (plan_context + "\n\n" if plan_context else "")
         + "整体计划（[状态] 目标）：\n" + plan_text + "\n\n"
         "当前聚焦步骤：\n" + focus + "\n\n"
-        "最近执行记录：\n" + (steps or "无") + "\n\n"
-        "当前页面可点击元素（部分）：\n" + (tree or "无") + "\n\n"
+        # 进度摘要（`agent.digest`）：走过的页面 / 失败过的做法 / 预算消耗。
+        # 它补的是「最近执行记录」之外的那段记忆——第 6 步之后，模型不必再从零
+        # 理解局面；而「已经失败过的做法」以前根本进不了决策 prompt，只在 Re-plan
+        # 时出现，于是常规决策会反复重试同一条走不通的路。
+        # 空就不占篇幅（与 plan_context 同一原则：写「无」只会稀释 prompt）。
+        + (progress_digest + "\n\n" if progress_digest else "")
+        + "最近执行记录：\n" + (steps or "无") + "\n\n"
+        "当前页面可点击元素（行首数字就是它的 element_id）：\n" + (tree or "无") + "\n\n"
         "请以 JSON 格式返回下一步操作，不要包含其他解释：\n"
         "{\n"
         '  "thought": "对当前页面的简短分析",\n'
         '  "action_type": "tap|long_press|type|swipe|back|home|launch|wait|done",\n'
-        '  "target": "目标：tap 抄上面列表里那一行的 [x,y]；swipe 填起终点 x1,y1,x2,y2；launch 时留空",\n'
+        '  "element_id": 3,\n'
+        '  "target": "备用的定位方式：点击坐标 x,y；swipe 填起终点 x1,y1,x2,y2；launch 时留空",\n'
         '  "value": "type 时填要输入的文本；wait 时填毫秒；swipe 时填滑动时长（毫秒）；launch 时填应用名或包名",\n'
         '  "step_done": false,\n'
         '  "done": false,\n'
@@ -272,16 +403,24 @@ def build_decision_prompt(
         "注意：done 只是**申请**完成——服务端会用截图、UI 树与包名独立核验，"
         "核验不通过会把任务打回来继续做。所以声称完成时请把 goal_evidence 填上，"
         "否则这次完成申请会因为没有独立证据而被记为「未验证」。\n"
-        # ── 下面两条是 2026-09-17 真机任务失败后加的，各对应一次真实失败 ──
+        # ── 定位方式（2026-09-16 / 09-17 / 09-18 三次真机失败换来的教训）──
         #
-        # ① 「让模型自己描述目标」这条路是失败的来源：它写 `拼多多应用图标`，
-        #    而执行层的匹配规则是「描述必须是 UI 文本的子串」（见 parser._text_score），
-        #    于是永远匹配不上，报错还只说「没找到元素」，指向了完全无关的方向。
-        #    所以现在只教坐标，并明确说清为什么别描述。
-        "target 一律给屏幕绝对像素：**直接抄**上面「可点击元素」列表里那一行的 [x, y]，"
-        "整行照抄（如「拼多多 [723,284]」）也可以，坐标会被解析出来。"
-        "**不要**自己编「XX图标」「XX按钮」这类描述——"
-        "它只有在恰好是列表文本的子串时才匹配得上，编出来的名字会直接失败。\n"
+        # ① 改造前只有一条路：`target` 填坐标、或填一段元素描述。而描述只有在
+        #    **恰好是 UI 文本的子串**时才匹配得上（见 `parser._text_score`），
+        #    模型写「拼多多应用图标」就永远匹配不上，而报错只说「没找到元素」，
+        #    指向了完全无关的方向。当时加的对策是「**不要**编描述，直接抄坐标」——
+        #    那是**用 prompt 补工具设计的缺陷**：它让模型少了一条能力，
+        #    而不是让它更准，代价是坐标只有视觉估算的精度。
+        #
+        #    现在有 `element_id`：编号由服务端生成，模型只能引用一个**已经存在**的
+        #    编号（编不出不存在的元素），服务端拿它回查同一棵 UI 树就能取到控件
+        #    bounds 的中心，中间不需要任何估算。于是变成「优先编号，坐标兜底」。
+        "要点击/长按列表里的某个元素时，**优先填 `element_id`**：那一行开头的数字就是它"
+        "（列表第 7 行 → 填 7）。这条路是服务端回查真实控件边界，比你估的坐标准。"
+        "编号超出列表范围会直接失败，所以只填你在上面看得到的行号。\n"
+        "**不要**自己编「XX图标」「XX按钮」这类描述填进 target——"
+        "它只有恰好是列表文本的子串时才匹配得上，编出来的名字会直接失败。\n"
+        "确实要按坐标点（列表里没有目标、或需要点空白区域）时，把 `x,y` 填进 `target`。\n"
         # ② 打开应用原本靠点桌面图标，而桌面图标可能在文件夹里、
         #    或者只是文件夹预览的缩略图——后者点了不会有任何反应，
         #    且失败信息含糊（`VLM 判定页面未进入预期状态`）。
@@ -291,12 +430,12 @@ def build_decision_prompt(
         # ③ 输入文字前必须先点输入框（2026-09-18 真机：模型直接 type，被设备层拒绝，
         #    报「没有可输入的控件」；而它 replan 时又跑回去重新启动应用，越修越远）。
         #    type 只对**已有焦点**的输入框生效，这一步不能省。
-        "需要输入文字时，**先用一个 tap 动作点中输入框**（抄它的坐标）让它获得焦点，"
+        "需要输入文字时，**先用一个 tap 动作点中输入框**（填它的 element_id）让它获得焦点，"
         "再单独发一个 type 动作；type 不会自己去找输入框，没焦点时会直接失败。"
         )
 
 
-def build_replan_prompt(context: dict[str, Any]) -> str:
+def build_replan_prompt(context: dict[str, Any], ui_tree: str | None = None) -> str:
     """结构化 Re-plan prompt（V2 §十六）。
 
     明确告诉模型「是这种执行方式失败，不是任务失败」，并列出已经试过的做法，
@@ -317,15 +456,24 @@ def build_replan_prompt(context: dict[str, Any]) -> str:
         f"失败原因：{context.get('failure_reason') or '未知'}\n\n"
         "已经失败过的做法：\n" + tried_text + "\n\n"
         "可以尝试的替代手段：\n" + alternatives_text + "\n\n"
+        # 元素列表原来**没有**出现在 Re-plan prompt 里：模型只能看截图，
+        # 于是「换一种定位方式」这件事它其实做不到——它没有可引用的元素清单，
+        # 只能再描述一遍（而描述匹配正是上一轮失败的常见原因）。
+        # 现在与决策 prompt 用同一份编号列表，替代手段里的「改用 UI 树定位」才真的可行。
+        "当前页面可点击元素（行首数字就是它的 element_id）：\n"
+        + (elements.render_lines(elements.numbered_nodes(ui_tree)) or "无")
+        + "\n\n"
         "请以 JSON 格式返回下一步操作：\n"
         "{\n"
         '  "thought": "这次改用哪种定位/路径，以及为什么上次会失败",\n'
         '  "action_type": "tap|long_press|type|swipe|back|home|launch|wait|done",\n'
-        '  "target": "{\\"x\\":360,\\"y\\":600} 或元素文本描述",\n'
-        '  "value": "type 时填文本；swipe 时填 x1,y1,x2,y2；wait 时填毫秒",\n'
+        '  "element_id": 3,\n'
+        '  "target": "备用的定位方式：点击坐标 x,y；swipe 填 x1,y1,x2,y2",\n'
+        '  "value": "type 时填文本；wait 时填毫秒；swipe 时填滑动时长",\n'
         '  "step_done": false,\n'
         '  "done": false\n'
-        "}"
+        "}\n"
+        "定位优先填 `element_id`（上面列表行首的数字），坐标只在列表里没有目标时用。"
     )
 
 
@@ -362,35 +510,64 @@ def _post_chat_completions(url: str, headers: dict[str, str], payload: dict[str,
     raise VlmError(f"VLM 请求失败（已重试 {VLM_MAX_ATTEMPTS} 次）: {last_error}")
 
 
-def _call_vlm(messages: list[dict]) -> dict[str, Any]:
-    base_url = os.getenv("VLM_BASE_URL", DEFAULT_BASE_URL).rstrip("/")
-    api_key = os.getenv("VLM_API_KEY")
-    model = os.getenv("VLM_MODEL", DEFAULT_MODEL)
-
-    if not api_key:
-        raise VlmError("未设置 VLM_API_KEY 环境变量")
-
-    payload = {
-        "model": model,
-        "messages": messages,
-        "max_tokens": 512,
-    }
-
-    resp = _post_chat_completions(
-        f"{base_url}/chat/completions",
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        payload=payload,
+def _primary_config() -> ModelConfig:
+    """主模型端点（沿用改造前的三个环境变量，默认值不变）。"""
+    return ModelConfig(
+        label="primary",
+        base_url=os.getenv("VLM_BASE_URL", DEFAULT_BASE_URL).rstrip("/"),
+        api_key=os.getenv("VLM_API_KEY") or "",
+        model=os.getenv("VLM_MODEL", DEFAULT_MODEL),
     )
 
-    try:
-        resp.raise_for_status()
-    except httpx.HTTPError as exc:
-        # 走到这里的是不可重试的 4xx（认证失败、请求非法等），直接暴露给上层
-        raise VlmError(f"VLM 请求失败: {exc}") from exc
 
+def _fallback_config(primary: ModelConfig) -> ModelConfig | None:
+    """备用端点。未配 `VLM_FALLBACK_MODEL` 时返回 None——即**默认不启用**，
+    行为与改造前完全一致，不会因为多了这条链路而多打一次请求。"""
+    model = (os.getenv(VLM_FALLBACK_MODEL_ENV) or "").strip()
+    if not model:
+        return None
+    return ModelConfig(
+        label="fallback",
+        base_url=(os.getenv(VLM_FALLBACK_BASE_URL_ENV) or primary.base_url).rstrip("/"),
+        api_key=os.getenv(VLM_FALLBACK_API_KEY_ENV) or primary.api_key,
+        model=model,
+    )
+
+
+def _wants_structured_output(schema: dict[str, Any] | None) -> bool:
+    """这次调用要不要带 `response_format`。
+
+    `auto`（默认）先用、被拒再退；`on` 强制带（调私有网关时想早点发现不支持）；
+    `off` 一律不带（调试解析问题时用它把变量收敛掉）。
+    """
+    if schema is None:
+        return False
+    mode = STRUCTURED_OUTPUT_MODE
+    if mode in ("off", "0", "false", "none"):
+        return False
+    if mode in ("on", "1", "true", "force"):
+        return True
+    return _STRUCTURED_OK is not False
+
+
+_SCHEMA_REJECTION_HINTS = ("response_format", "json_schema", "structured", "schema")
+
+
+def _is_schema_rejection(resp: httpx.Response) -> bool:
+    """这个 4xx 是不是「不认 response_format」造成的。
+
+    只认 400/404/422 且报文里出现相关字样——非 schema 类的 400（模型名写错、
+    参数非法）不该被当成「网关不支持结构化输出」，否则会误关掉一个本来能用的能力。
+    判错的代价只是多一次请求，比误判沉默地降级要好。
+    """
+    if resp.status_code not in (400, 404, 422):
+        return False
+    body = (resp.text or "")[:600].lower()
+    return any(hint in body for hint in _SCHEMA_REJECTION_HINTS)
+
+
+def _extract_message(resp: httpx.Response) -> dict[str, Any]:
+    """从响应里取出 message 对象（兼容 content 为列表的新型 multimodal 格式）。"""
     try:
         data = resp.json()
         choice = data["choices"][0]
@@ -408,6 +585,106 @@ def _call_vlm(messages: list[dict]) -> dict[str, Any]:
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         # ValueError 覆盖 resp.json() 对非法 JSON 的解码失败，统一收敛为 VlmError
         raise VlmError(f"无法解析 VLM 响应结构: {exc}") from exc
+
+
+def _call_once(
+    config: ModelConfig,
+    messages: list[dict],
+    *,
+    schema: dict[str, Any] | None = None,
+    max_tokens: int | None = None,
+) -> dict[str, Any]:
+    """向**一个**端点发一次完整的请求（含重试与结构化输出降级）。"""
+    global _STRUCTURED_OK
+
+    if not config.api_key:
+        if config.label == "primary":
+            # 文案保持一致：既有测试与排障脚本按这句话判断「没配 key」。
+            raise VlmError("未设置 VLM_API_KEY 环境变量")
+        raise VlmError(f"未设置备用模型的 API Key（{VLM_FALLBACK_API_KEY_ENV} 或 VLM_API_KEY）")
+
+    payload: dict[str, Any] = {
+        "model": config.model,
+        "messages": messages,
+        "max_tokens": VLM_MAX_TOKENS if max_tokens is None else max_tokens,
+    }
+    if _wants_structured_output(schema):
+        payload["response_format"] = {"type": "json_schema", "json_schema": schema}
+
+    url = f"{config.base_url}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {config.api_key}",
+        "Content-Type": "application/json",
+    }
+
+    def _post(body: dict[str, Any]) -> httpx.Response:
+        """发包，并把「哪个模型失败了」写进错误信息。
+
+        必须带上模型标识：有主备两个模型时，`_post_chat_completions` 抛出的
+        「已重试 3 次」本身不说是谁——排障时看到这句话只能靠猜。
+        """
+        try:
+            return _post_chat_completions(url, headers, body)
+        except VlmError as exc:
+            raise VlmError(f"模型 {config.model}（{config.label}）：{exc}") from exc
+
+    resp = _post(payload)
+
+    # 网关不认 response_format → 去掉它重发一次，而不是让整次决策失败。
+    # 这是本次改造的核心保证：**改造前的老路径必须随时可用**。否则「换个网关就跑不起来」
+    # 会比原来偶尔的解析失败糟糕得多。
+    if "response_format" in payload and _is_schema_rejection(resp):
+        _STRUCTURED_OK = False
+        logger.warning(
+            "模型 %s 的网关不支持 response_format（HTTP %s），已退化为纯文本 JSON 模式，"
+            "本进程内不再尝试结构化输出",
+            config.model,
+            resp.status_code,
+        )
+        payload.pop("response_format", None)
+        resp = _post(payload)
+
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPError as exc:
+        # 走到这里的是不可重试的 4xx（认证失败、请求非法等），直接暴露给上层
+        raise VlmError(f"VLM 请求失败（{config.label}:{config.model}）: {exc}") from exc
+
+    if "response_format" in payload:
+        # 带上并成功了 → 记下这个网关支持，后续调用不必再试探
+        _STRUCTURED_OK = True
+
+    return _extract_message(resp)
+
+
+def _call_vlm(
+    messages: list[dict],
+    *,
+    schema: dict[str, Any] | None = None,
+    max_tokens: int | None = None,
+) -> dict[str, Any]:
+    """调用模型。**主模型重试用尽后切备用模型**（借鉴 AgentScope 2.0 的 fallback）。
+
+    `schema` 给了就走结构化输出（网关不支持会自动退化，见 `_call_once`），
+    不给就是改造前的纯文本行为——老调用点一行不用改。
+    """
+    primary = _primary_config()
+    try:
+        return _call_once(primary, messages, schema=schema, max_tokens=max_tokens)
+    except VlmError as exc:
+        fallback = _fallback_config(primary)
+        if fallback is None:
+            raise
+        logger.warning(
+            "主模型 %s 调用失败（%s），切换到备用模型 %s", primary.model, exc, fallback.model
+        )
+        try:
+            return _call_once(fallback, messages, schema=schema, max_tokens=max_tokens)
+        except VlmError as fallback_exc:
+            raise VlmError(
+                f"主备模型均失败：primary({primary.model}) → {exc}；"
+                f"fallback({fallback.model}) → {fallback_exc}"
+            ) from fallback_exc
 
 
 def generate_plan(instruction: str, screenshot_path: str, ui_tree: str | None) -> "TaskPlan":
@@ -436,14 +713,19 @@ def generate_plan(instruction: str, screenshot_path: str, ui_tree: str | None) -
     ]
 
     try:
-        content = _call_vlm(messages)["content"]
+        content = _call_vlm(
+            messages, schema=_PLAN_JSON_SCHEMA, max_tokens=VLM_PLAN_MAX_TOKENS
+        )["content"]
         data = _extract_json(content)
         if isinstance(data, dict):
             return TaskPlan.from_payload(data)
         if isinstance(data, list):
             return TaskPlan.from_payload(data)
-    except (VlmError, json.JSONDecodeError, KeyError):
-        pass
+    except (VlmError, json.JSONDecodeError, KeyError) as exc:
+        # 计划缺失只影响提示质量，不该让任务直接失败——这一点不变。
+        # 但它**必须留下痕迹**：改造前这里是 `pass`，于是「截断/解析失败 → 空计划」
+        # 完全静默，表现成「任务莫名变笨」，日志里一个字都没有。
+        logger.warning("计划生成失败，本次任务将在无计划状态下执行：%s", exc)
     return TaskPlan()
 
 
@@ -469,16 +751,20 @@ def decide_next_action(
     plan: list[str] | None = None,
     current_step_goal: str = "",
     plan_context: str = "",
+    progress_digest: str = "",
 ) -> Action:
     """根据截图与任务历史，调用 VLM 返回下一步 Action。
 
     `plan_context` 是任务级的目标/约束/完成条件（v4.3 §1），
     由 `Task.plan_context_lines()` 渲染——每一步决策都看得到「别跑偏、别越约束」。
+
+    `progress_digest` 是「这一趟走过什么」的有界摘要（`agent.digest`），
+    补「最近 5 步」够不着的那段记忆。
     """
     image_b64 = _encode_image(screenshot_path)
     prompt = build_decision_prompt(
         instruction, screenshot_path, ui_tree, history or [], plan or [], current_step_goal,
-        plan_context,
+        plan_context, progress_digest,
     )
     messages = [
         {
@@ -494,7 +780,7 @@ def decide_next_action(
     ]
 
     try:
-        content = _call_vlm(messages)["content"]
+        content = _call_vlm(messages, schema=_DECISION_JSON_SCHEMA)["content"]
         data = _extract_json(content)
     except VlmParseError:
         raise
@@ -512,7 +798,7 @@ def replan_action(
 ) -> Action:
     """结构化 Re-plan：换一种执行方式，而不是重发同一个动作。"""
     image_b64 = _encode_image(screenshot_path)
-    prompt = build_replan_prompt(context)
+    prompt = build_replan_prompt(context, ui_tree)
     messages = [
         {
             "role": "user",
@@ -527,7 +813,7 @@ def replan_action(
     ]
 
     try:
-        content = _call_vlm(messages)["content"]
+        content = _call_vlm(messages, schema=_DECISION_JSON_SCHEMA)["content"]
         data = _extract_json(content)
     except VlmParseError:
         raise
@@ -535,6 +821,36 @@ def replan_action(
         raise VlmParseError(f"无法解析 Re-plan 响应: {exc}") from exc
 
     return _parse_decision(data, prompt_version=PROMPT_VERSION_REPLAN)
+
+
+def _parse_element_id(raw: Any) -> int | None:
+    """解析模型给的元素编号（1-based，见 `vision/elements`）。
+
+    「读宽写严」：
+    - `None` / 空串 = **没给**，走 `target` 兜底。这是常见情形，不能当错误。
+    - 给了就必须是正整数。0、负数、`"第七个"`、`true` 一律报错。
+
+    为什么越界值要报错而不是忽略：编号这条路径存在的**全部意义**是「模型只能引用
+    一个已存在的元素」。一旦允许它给个 0 或负数再被静默忽略，它就又回到了「随手编
+    一个东西，服务端兜底」的老样子——而那种静默容错正是 09-16 那几次真机失败的成因。
+
+    注意这里只校验「形状」，**范围**（是否超出当前列表）由 `grounding.resolve_element`
+    在真正回查时判——那里才知道这一屏究竟有几个元素。
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, str) and not raw.strip():
+        return None
+    if isinstance(raw, bool):
+        # bool 是 int 的子类，不拦的话 `true` 会变成 1，静默点错元素
+        raise VlmParseError(f"element_id 必须是整数，收到布尔值 {raw!r}")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise VlmParseError(f"element_id 必须是整数，收到 {raw!r}") from exc
+    if value < 1:
+        raise VlmParseError(f"element_id 从 1 开始计数，收到 {value}")
+    return value
 
 
 def _parse_action(data: dict[str, Any]) -> Action:
@@ -552,6 +868,8 @@ def _parse_action(data: dict[str, Any]) -> Action:
         # 保留浮点，归一化坐标(0,1)交由 grounding 依据屏幕尺寸换算，避免 int() 截断成 0
         target = Point(x=target.get("x", 0), y=target.get("y", 0))
 
+    element_id = _parse_element_id(data.get("element_id"))
+
     value = data.get("value")
     reason = data.get("thought", "")
 
@@ -567,6 +885,7 @@ def _parse_action(data: dict[str, Any]) -> Action:
     return Action(
         type=action_type,
         target=target,
+        element_id=element_id,
         value=value,
         reason=reason,
         risk_hint=ActionRisk(risk_hint) if risk_hint else None,
@@ -639,7 +958,7 @@ def verify_transition(
     ]
 
     try:
-        content = _call_vlm(messages)["content"]
+        content = _call_vlm(messages, schema=_VERIFY_JSON_SCHEMA)["content"]
         data = _extract_json(content)
     except (VlmError, json.JSONDecodeError, KeyError) as exc:
         raise VlmVerifyError(f"无法解析 VLM 验证结果: {exc}") from exc
@@ -679,7 +998,9 @@ def classify_relation(instruction: str, current_instruction: str) -> TaskRelatio
 
     prompt = RELATION_PROMPT.format(current=current_instruction or "（当前没有正在执行的任务）", new=instruction)
     try:
-        content = _call_vlm([{"role": "user", "content": prompt}])["content"]
+        content = _call_vlm(
+            [{"role": "user", "content": prompt}], schema=_RELATION_JSON_SCHEMA
+        )["content"]
         data = _extract_json(content)
     except (VlmError, json.JSONDecodeError) as exc:
         raise VlmError(f"关系判定失败: {exc}") from exc
