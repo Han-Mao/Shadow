@@ -32,23 +32,21 @@ from device import screenshot as shots
 # V3.3 §1：API 只认设备**端口**与**装配函数**，不再直接 new 具体后端。
 # 于是同一份 `api/server.py` 既能在 PC 上用 ADB 跑，也能在手机本机上跑
 # （`SHADOW_DEVICE_BACKEND=android`）——方案文档 §10 的两个产品形态共用这一个入口。
-from device.controller import DeviceController, DeviceError, is_read_only
+from device.controller import DeviceError, is_read_only
 from device.factory import (
     build_controller,
     describe_backend,
     resolve_device_serial,
     resolve_device_serials,
-    selected_backend,
 )
 from device.pool import DevicePool, UnknownDeviceError, storage_hint
 from device.session import DeviceSession
-from models.action import Action, ActionEffectStatus, ActionRisk, ActionType, Point
+from models.action import Action, ActionEffectStatus, ActionType, Point
 from models.budget import TaskBudget
 from models.exceptions import PersistenceError
 from models.execution import (
     ActionExecution,
     EXECUTION_FAILED,
-    EXECUTION_REFUSED,
     EXECUTION_STATUSES,
     EXECUTION_SUCCEEDED,
     EXECUTION_UNKNOWN,
@@ -56,7 +54,7 @@ from models.execution import (
 )
 from models.execution_mode import ExecutionMode
 from models.state import Observation
-from models.task import RECOVERY_ERROR, TaskPriority, TaskStatus
+from models.task import RECOVERY_ERROR, TaskPriority
 from storage import (
     CheckpointStore,
     ConfirmationConsumptionStore,

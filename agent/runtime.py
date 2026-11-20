@@ -19,48 +19,22 @@ import logging
 import os
 import threading
 import time
-from collections import deque
-from dataclasses import dataclass, field
-from enum import Enum
+from dataclasses import dataclass
 from pathlib import Path
 
-from device.pool import DevicePool, storage_hint
-from device.session import DeviceBusyError, DeviceSession
-from models.action import Action, ActionType, ActionRisk, ActionEffectStatus, Decision
+from device.pool import DevicePool
+from device.session import DeviceSession
+from models.action import Action
 from models.checkpoint import Checkpoint
 from models.exceptions import DeviceUnavailableError, PersistenceError
 from models.execution_mode import ExecutionMode
-from models.retry import (
-    DEFAULT_POLICY,
-    ErrorClass,
-    RetryAction,
-    classify_error,
-    classify_result,
-)
-from models.state import Observation, ObservationEpoch, StepOutcome
+from models.retry import DEFAULT_POLICY
+from models.state import Observation, ObservationEpoch
 from models.task import TERMINAL_STATUSES, Task, TaskStatus
-from models.task_step import StepStatus, TaskStep
-from models.verification import ActionDispatch, ActionEffect, DispatchStatus, GoalVerification
-from storage.event_log import (
-    ACTION_DISPATCHED,
-    ACTION_VERIFIED,
-    CHECKPOINT_SAVED,
-    CONFIRMED,
-    DONE,
-    EFFECT_UNKNOWN,
-    FAILED,
-    GOAL_CONFIRMED,
-    GOAL_REJECTED,
-    GOAL_REQUESTED,
-    RECONCILED,
-    RISK_ASSESSED,
-    STARTED,
-    SUSPENDED,
-    EventLog,
-)
+from storage.event_log import CHECKPOINT_SAVED, EventLog
 
-# ⚠️ 下面这几个「看起来没用上」的模块导入**不要删**（V2.7 P2-1 拆 mixin 之后它们
-# 在本文件里确实不再被引用，所以任何 organize-imports / lint 都会想把它们清掉）。
+# ⚠️ 下面这行「看起来没用上」的导入**不要删**（V2.7 P2-1 拆 mixin 之后它们在本文件里
+# 确实不再被引用，所以任何 organize-imports / lint 都会想把它们清掉）。
 #
 # 它们是**给外部打桩的再导出面**：测试与演示脚本通过 `runtime_mod.planner`、
 # `runtime_mod.observer`、`runtime_mod.executor`、`runtime_mod.verifier`、
@@ -69,12 +43,10 @@ from storage.event_log import (
 #     runtime_mod.planner.plan_next_action = fake_plan_next      # 离线 demo
 #     monkeypatch.setattr(runtime_mod.observer, "observe", ...)  # 全量测试
 #
-# 删掉任何一行，外部拿到的就是 `AttributeError`，而且报错位置在测试/脚本里、
-# 看起来与这里无关。`reconciliation` / `ActionRiskGate` / `RiskContext` 等
-# 其余几十个名字是拆分时留下的死导入，可以在单独一轮清理中删掉——**但这五个不行**。
-from . import executor, goal_verifier, observer, planner, reconciliation, verifier
-from .planner import ReplanContext
-from .risk_gate import ActionRiskGate, RiskContext
+# 删掉任何一个，外部拿到的就是 `AttributeError`，而报错位置在测试/脚本里、
+# 看起来与这里无关。拆分时留下的其余几十个死导入已经清掉了（2026-11-20 静态检查轮），
+# **但这一行不行**。
+from . import executor, goal_verifier, observer, planner, verifier
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +72,7 @@ from ._execution import ExecutionMixin
 from ._goal import GoalControllerMixin
 from ._reconcile import ReconcilerMixin
 from ._recovery import RecoveryMixin
-from ._runtime_types import ApprovalGrant, RunOutcome, RuntimeState
+from ._runtime_types import RunOutcome, RuntimeState
 
 
 
