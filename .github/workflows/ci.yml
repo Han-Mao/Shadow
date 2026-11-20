@@ -1,0 +1,87 @@
+name: CI
+
+# 这个仓库的测试跑法很特殊：`tests/` 被 .gitignore 刻意排除（开发侧本地维护，
+# 不随仓库发布），所以**默认情况下 clone 下来没有测试可跑**。
+# 因此这里分两层：
+#
+#   1. 冒烟层（永远跑）：语法 + 打包完整性 + 离线演示。不依赖 tests/，
+#      挡住的是「import 崩 / 语法错 / demo 绕路」这类真会让用户 clone 下来就失败的问题。
+#   2. 全量层（有 tests/ 就跑）：一旦 tests/ 纳入版本控制，自动升级成真测试，
+#      不用改 CI。
+#
+# 打包完整性那一步是刻意「脱离项目根」执行的——见 Step 注释。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: py${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # `requires-python = ">=3.11"`。3.12 是当前开发机的版本，
+        # 3.11 是声明支持的下限——两个都跑，避免「声明支持但从没跑过」。
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            pyproject.toml
+
+      - name: 安装依赖
+        # 依赖版本全部 `==` 钉死（见 requirements.txt 的说明），所以这里不需要
+        # uv.lock 也能装出一致的环境。
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+          pip install -e .
+
+      - name: 语法检查
+        run: python -m compileall -q agent api device models storage vision scripts
+
+      - name: 打包完整性（脱离项目根的 import）
+        # 为什么 `working-directory: runner.temp`：
+        #
+        # 在仓库根下执行时，`import` 会因为「当前目录就在 sys.path 里」而成功——
+        # 于是 `pyproject.toml` 的 `packages` 少写一个包也完全看不出来。
+        # 这类缺陷只在**装到别的环境**时才炸：`pip install bluewhale-shadow-phone`
+        # 之后 `import api.server` 直接 ModuleNotFoundError。
+        #
+        # 本项目真实发生过：`storage/` 一度不在 `packages` 里，而 13 个文件
+        # `from storage import ...`。开发机上永远绿。
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -c "import importlib; mods = ['agent.runtime', 'api.server', 'storage', 'models.action', 'models.policy', 'vision.vlm', 'vision.elements', 'device.session']; [importlib.import_module(m) for m in mods]; print('import OK:', len(mods), 'modules')"
+
+      - name: 离线冒烟（抢占 + 恢复）
+        # 不需要 adb / 模拟器 / API Key。它的价值在于跑**真实的**调度与运行时链路，
+        # 而这一步曾经抓到过「演示看着成功、其实绕过了常规决策」的问题
+        # （stub 签名与 planner 不一致 → 被兜成 Re-plan）。
+        run: python scripts/demo_preemption.py
+
+      - name: 全量测试（tests/ 入库后自动生效）
+        run: |
+          if [ -d tests ]; then
+            python -m pytest -q
+          else
+            echo "::notice title=跳过 pytest::tests/ 未纳入版本控制（见 .gitignore 的说明），本次只跑了冒烟与打包检查"
+          fi

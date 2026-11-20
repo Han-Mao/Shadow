@@ -22,8 +22,14 @@ dependencies = [
 dev = ["pytest==9.1.1"]
 
 # 显式声明顶层包，避免 setuptools 自动发现在 _ref_extract/ 等参考目录上踩坑
+#
+# `storage` 必须在这里：13 个文件（`agent/_execution.py`、`agent/_confirm.py`、
+# `api/server.py` …）都 `from storage import ...`。漏掉它的后果不是「少一个可选模块」，
+# 而是**装出来的包一 import 就崩**——而开发机上永远看不出来，因为在那里
+# 「项目根在 sys.path」掩盖了一切（`pytest` 的 `pythonpath = ["."]` 同理）。
+# CI 里那句「从项目外的目录 import」就是为了让这个洞无法再隐身。
 [tool.setuptools]
-packages = ["agent", "api", "device", "models", "vision"]
+packages = ["agent", "api", "device", "models", "storage", "vision"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
