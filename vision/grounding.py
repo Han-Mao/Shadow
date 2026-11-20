@@ -10,7 +10,7 @@ import re
 from device.controller import DeviceController
 from models.action import Point
 
-from . import parser
+from . import elements, parser
 
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -143,6 +143,48 @@ def _label_from_mapping(target: dict) -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return ""
+
+
+def resolve_element(
+    element_id: int | None,
+    ui_tree: str | None,
+    *,
+    max_nodes: int = elements.MAX_NODES,
+) -> tuple[int, int] | None:
+    """按元素编号取屏幕坐标（编号口径见 `vision/elements`）。
+
+    `element_id` 为空 → 返回 None，表示「这一步没有用编号定位」，由调用方走
+    `resolve_target` 的老路。**这是唯一的「安静返回」情形。**
+
+    ━━━ 给了编号却查不到：抛错，不回退 ━━━
+
+    与 `resolve_target` 的宽容方向刻意不同，因为两者失败的代价不对称：
+
+    - `target` 是一段模型可能想不准的描述，匹配不上就该报错；
+    - 编号是**我们自己生成的**，在同一棵树上一定能查到。查不到只可能有两种原因：
+      树根本没解析出来，或者树已经换了（页面刷新 / TOCTOU）。
+
+    这时悄悄回退到 `target` 会做两件坏事：① 拿旧坐标往新页面上点，正是 TOCTOU
+    要防的事；② 日志里看不出「它中途换了定位方式」，事后无法复盘那次点击的依据。
+
+    所以这里明确抛 `GroundingError`——把「树变了」这个事实显式交给上层，
+    由它决定是重新观察还是判失败。
+    """
+    if element_id is None:
+        return None
+    if isinstance(element_id, bool) or not isinstance(element_id, int):
+        raise GroundingError(f"元素编号必须是整数，收到 {element_id!r}")
+    if not ui_tree:
+        raise GroundingError(f"动作指定了元素编号 {element_id}，但这次没有可用的 UI 树")
+
+    nodes = elements.numbered_nodes(ui_tree, max_nodes)
+    if not nodes:
+        raise GroundingError("UI 树里没有可点击元素（解析失败，或整屏都不可点击）")
+    if not 1 <= element_id <= len(nodes):
+        raise GroundingError(
+            f"元素编号 {element_id} 超出范围（当前只有 {len(nodes)} 个可点击元素），页面可能已经变了"
+        )
+    return nodes[element_id - 1].center
 
 
 def resolve_target(

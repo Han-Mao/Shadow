@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from models.action import Action, Point
-from vision import parser
+from vision import elements, parser
 
 
 class TargetState(str, Enum):
@@ -160,6 +160,28 @@ def resolve_target(
         return ResolvedTarget(node=None, resolution=TargetResolution.PARSE_ERROR)
 
     target = action.target
+
+    # ---- 元素编号：最确定的一条定位路径，**优先于 target**（V5.x）----
+    #
+    # 优先级必须与执行侧 `agent.executor._resolve_point` 一致：那边也是先
+    # `grounding.resolve_element`、没有再退回 target。两处若不一致，就会出现
+    # 「风险按 A 元素判、实际点了 B 元素」——那是最坏的一种偏差，因为它让门禁
+    # 看起来很严却拦不住真正该拦的东西。
+    #
+    # 编号越界时返回 NOT_FOUND（证据缺口）而不是静默忽略：编号是我们自己生成的，
+    # 在这棵树上本该查得到，查不到只说明树已经变了。
+    if action.element_id is not None:
+        numbered = elements.numbered_nodes(ui_tree)
+        if 1 <= action.element_id <= len(numbered):
+            node = numbered[action.element_id - 1]
+            return ResolvedTarget(
+                node=node,
+                key=parser.node_identity(node),
+                label=parser.node_label(node),
+                resolution=TargetResolution.OK,
+            )
+        return ResolvedTarget(node=None, resolution=TargetResolution.NOT_FOUND)
+
     if isinstance(target, Point):
         x, y = to_pixel(target, screen_size)
         node = parser.node_at(root, x, y)
@@ -190,13 +212,19 @@ def resolve_target(
 
 
 def _no_tree_resolution(action: Action) -> TargetResolution:
-    """没有 UI 树时，这次解析算「缺口」还是「本来就不需要」。"""
-    return TargetResolution.NO_TARGET if action.target is None else TargetResolution.NO_TREE
+    """没有 UI 树时，这次解析算「缺口」还是「本来就不需要」。
+
+    元素编号也算「带了目标」：用编号定位的动作在没树的情况下**就是**证据缺口，
+    不能因为它没填 `target` 就被判成「本来就没目标元素」（那是把缺口当成正常）。
+    """
+    has_target = action.target is not None or action.element_id is not None
+    return TargetResolution.NO_TREE if has_target else TargetResolution.NO_TARGET
 
 
 def _missing_resolution(action: Action) -> TargetResolution:
     """树可解析但没匹配到节点：动作带目标才算缺口。"""
-    return TargetResolution.NO_TARGET if action.target is None else TargetResolution.NOT_FOUND
+    has_target = action.target is not None or action.element_id is not None
+    return TargetResolution.NOT_FOUND if has_target else TargetResolution.NO_TARGET
 
 
 def target_state(action: Action, pre_tree: str | None, post_tree: str | None,

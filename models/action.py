@@ -217,6 +217,22 @@ class Point(BaseModel):
 class Action(BaseModel):
     type: ActionType
     target: Point | str | None = None
+
+    element_id: int | None = None
+    """模型从「可点击元素列表」里选中的**序号**（1-based，见 `vision/elements`）。
+
+    与 `target` 是两条**并行**的定位通道，不是替换关系：
+
+    - `element_id` 是**可核验**的：编号由服务端生成，模型只能引用一个已经存在的
+      编号（编不出不存在的元素），服务端拿它回查同一棵 UI 树就能取到 bounds 中心，
+      中间不需要任何猜测。
+    - `target` 保留原语义（坐标串 / 描述文本），作为「没给编号」时的兜底。
+
+    为什么不把 `target` 的类型直接改掉：它被 `fingerprint`、`executor`、
+    `verifier`、`risk_gate` 共同读取，改它的语义是一次跨模块的行为变更；
+    而新增一个字段是纯增量——不传就完全维持原状。
+    """
+
     value: str | None = None
     reason: str = ""
 
@@ -370,6 +386,14 @@ class Action(BaseModel):
 
         坐标按 16px 网格向下取整：模型每步给出 (500,1200) 与 (503,1198) 这种抖动时，
         指纹保持一致，不会让死循环伪装成「每步都在做新动作」。
+
+        **元素编号必须参与指纹**：`tap(element_id=3)` 与 `tap(element_id=7)` 的
+        `target` 都是空的，不算进编号就会算出同一个指纹——于是「连续点了两个不同
+        按钮」会被死循环检测判成同一个动作，`denied_fingerprints` 也会混淆。
+
+        但这一段**只在 `element_id` 存在时才拼**，不无条件加：无条件加会改变所有
+        历史动作的指纹值，而 `denied_fingerprints` 是随任务持久化的——升级之后
+        「用户明确否决过的动作」会静默失效一次。老路径一个字节都不动。
         """
         target = self.target
         if isinstance(target, Point):
@@ -380,6 +404,8 @@ class Action(BaseModel):
             target_key = str(target or "")
 
         raw = f"{self.type.value}|{target_key}|{self.value or ''}"
+        if self.element_id is not None:
+            raw = f"{self.type.value}|{target_key}|el{self.element_id}|{self.value or ''}"
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
     def page_bound_fingerprint(self, package: str = "", activity: str = "") -> str:
@@ -412,6 +438,9 @@ class Action(BaseModel):
         if self.type is not other.type:
             return False
         if (self.value or "") != (other.value or ""):
+            return False
+        # 编号不同就是不同的元素。两者都为 None 时视为相同（都走 target 那条路）。
+        if self.element_id != other.element_id:
             return False
 
         this_target, other_target = self.target, other.target

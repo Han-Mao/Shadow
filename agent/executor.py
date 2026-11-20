@@ -78,6 +78,25 @@ def _parse_swipe(target: Point | str | None) -> tuple[int, int, int, int]:
     raise ActionArgumentError("SWIPE 需要起终点坐标，格式：x1,y1,x2,y2")
 
 
+def _resolve_point(
+    device: DeviceController, action: Action, ui_tree: str | None
+) -> tuple[int, int, str]:
+    """把动作落到屏幕坐标。**两条定位通道的唯一汇合点**。
+
+    优先元素编号（精确回查），没有编号才退回 `target`（坐标串 / 文本描述）。
+
+    `resolve_element` 在「给了编号但查不到」时会抛错而不是返回 None——
+    那不是「换条路」的信号，而是「树变了」的事实，必须让它暴露出来
+    （详见 `vision/grounding.resolve_element` 的说明）。
+    返回值第三项是**这次是怎么定位的**，进执行结果，便于事后复盘那次点击的依据。
+    """
+    by_id = grounding.resolve_element(action.element_id, ui_tree)
+    if by_id is not None:
+        return by_id[0], by_id[1], "element_id"
+    x, y = grounding.resolve_target(device, action.target, ui_tree)
+    return x, y, "target"
+
+
 def execute(device: DeviceController, action: Action, ui_tree: str | None = None) -> dict:
     """执行 Action 并返回结果字典。
 
@@ -87,15 +106,15 @@ def execute(device: DeviceController, action: Action, ui_tree: str | None = None
     try:
         match action.type:
             case ActionType.TAP:
-                x, y = grounding.resolve_target(device, action.target, ui_tree)
+                x, y, how = _resolve_point(device, action, ui_tree)
                 device.tap(x, y)
-                return {"ok": True, "x": x, "y": y}
+                return {"ok": True, "x": x, "y": y, "resolved_by": how}
 
             case ActionType.LONG_PRESS:
-                x, y = grounding.resolve_target(device, action.target, ui_tree)
+                x, y, how = _resolve_point(device, action, ui_tree)
                 duration = _parse_duration(action.value, 800)
                 device.long_press(x, y, duration)
-                return {"ok": True, "x": x, "y": y, "duration": duration}
+                return {"ok": True, "x": x, "y": y, "duration": duration, "resolved_by": how}
 
             case ActionType.SWIPE:
                 x1, y1, x2, y2 = _parse_swipe(action.target)
