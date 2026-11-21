@@ -160,6 +160,32 @@ curl -X POST localhost:8010/tasks -H 'content-type: application/json' \
 curl localhost:8010/tasks/<id> | python -m json.tool | grep -A3 execution
 ```
 
+## 隐私：屏幕上发生的事会去哪里
+
+Shadow 每做一个动作都要先看屏幕，所以**每次决策都会把这些内容发给
+`VLM_BASE_URL` 指向的服务**（默认 `api.openai.com` 的 `gpt-4o`）：
+
+- **整屏截图**（PNG）——含聊天记录、验证码、银行余额、账号昵称
+- **UI 树文本**——控件树里的所有文字。它比图**更容易**被机器读：
+  `<node text="验证码 835192"/>` 这种是结构化数据，不需要 OCR
+
+这不是一个可以关掉的开关：模型要判断「点哪个」，就必须知道屏幕上有什么。
+
+三条真正的选择，代价都写清楚：
+
+| 做法 | 数据出机器 | 代价 |
+|---|---|---|
+| 云端模型（默认） | **会** | 无门槛，但屏幕内容交给了第三方 |
+| 指本地模型（Ollama / vLLM） | 不会 | 需要 GPU。CPU 实测 9B 模型约 **50 秒/步**（16 核），不可用 |
+| 不用模型，纯 UI 树规则驱动 | 不会 | 步骤要自己写，界面一变就废 |
+
+截图本身按**短期工作副本**对待：默认只留 10 分钟（`SHADOW_SHOT_TTL_MINUTES`），
+无论多旧至少保留最新 6 张（`SHADOW_SHOT_KEEP`），跑完/崩溃留下的会在下次采集时清掉。
+排障要看久一点就设 `SHADOW_KEEP_SCREENSHOTS=1`，**用完记得关回去**。
+
+⚠️ 目前**没有**「支付/银行界面不截图」的自动保护——那类界面一旦被采集，
+内容就已经在请求里了。真要在这些场景用，先切到不出机器的方案。
+
 ## 环境变量
 
 | 变量 | 说明 | 默认 |
@@ -167,6 +193,9 @@ curl localhost:8010/tasks/<id> | python -m json.tool | grep -A3 execution
 | `ADB_SERIAL` | 目标设备 serial，逗号分隔多台 | `emulator-5554` |
 | `VLM_BASE_URL` / `VLM_API_KEY` / `VLM_MODEL` | VLM 接口（OpenAI 兼容） | OpenAI / 未设 / `gpt-4o` |
 | `ARTIFACT_DIR` / `STORAGE_DIR` | 截图 / 持久化目录 | `artifacts/shots` / `artifacts/state` |
+| `SHADOW_SHOT_TTL_MINUTES` | 截图保留时长（分钟）；截图是整屏内容，按短周期轮转清理 | `10` |
+| `SHADOW_SHOT_KEEP` | 无论多旧都至少保留的截图张数（防时钟跳变删到在用的那张） | `6` |
+| `SHADOW_KEEP_SCREENSHOTS` | 置 1 则**完全关闭**截图清理，用于排障 | 未设 |
 | `SHADOW_DEVICE_BACKEND` | `adb`（默认）或 `android`；写错直接报错 | `adb` |
 | `SHADOW_ANDROID_BRIDGE_URL` / `_TOKEN` | 手机设备端点地址与令牌（路线 B） | 未设 |
 | `PORT` / `HOST` | API 端口 / 监听地址（非回环未配令牌拒绝启动） | `8010` / `127.0.0.1` |
