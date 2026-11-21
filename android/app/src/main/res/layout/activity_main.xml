@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  设备端点页。刻意做得像一张「仪表盘」而不是聊天界面：
-  路线 B 下手机不负责输入任务（任务在 Shadow Core 侧下发），
-  这一页要回答的是三个问题——权限齐了吗、端点在跑吗、Core 该填什么地址。
+  设备端点页 + 远程指挥。整体仍是一张「仪表盘」而不是聊天界面：
+  路线 B 下手机不负责编排（Scheduler / Runtime / 风险门禁都在 Core 侧），
+  这一页没有对话历史、不做多轮上下文。
+
+  两组东西要分清：
+    · 「远程指挥」        = 手机 → Core（下命令要填 Core 的地址与令牌）
+    · 「给 Core 的连接信息」= Core → 手机（端点地址与端点令牌）
+  两组值不一样，混了会出现「地址填对了但一直 401」。
 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -14,6 +19,100 @@
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:padding="20dp">
+
+        <!--
+          「远程指挥」：在手机上直接给 Core 下命令。
+
+          路线 B 下手机不承担编排（Core 仍在 PC 上跑 Schedule/Runtime/风险门禁），
+          这里只是一个**遥控器**——指令发给 Core，由 Core 决定怎么执行。
+          放在最上面是因为它是打开 App 后最想做的事；权限与端点的仪表盘往下翻。
+
+          ⚠️ 前提：手机要能和 PC 在同一局域网里通信，且 Core 侧开了
+          `SHADOW_API_TOKEN`（配置与「端点」那一节是**两件事**，别混：
+          端点那一节的地址是给 Core 连手机的，这里填的是手机连 Core 的）。
+        -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/section_remote"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/hint_remote_scope"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/core_url"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:hint="@string/hint_core_url"
+            android:importantForAutofill="no"
+            android:inputType="textUri"
+            android:singleLine="true"
+            android:textSize="15sp" />
+
+        <EditText
+            android:id="@+id/core_token"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="@string/hint_core_token"
+            android:importantForAutofill="no"
+            android:inputType="textVisiblePassword"
+            android:singleLine="true"
+            android:textSize="15sp" />
+
+        <EditText
+            android:id="@+id/command_input"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="top|start"
+            android:hint="@string/hint_command"
+            android:importantForAutofill="no"
+            android:inputType="textMultiLine|textCapSentences"
+            android:minLines="3"
+            android:textSize="15sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_test_core"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/action_test_core" />
+
+            <Button
+                android:id="@+id/btn_send_command"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="2"
+                android:text="@string/action_send_command" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/command_state"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:textIsSelectable="true"
+            android:textSize="14sp" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="20dp"
+            android:background="#33FFFFFF" />
 
         <!--
           一站式结论（v4.2 §三 P1 的 SetupWizard）：把「能不能用了」压成一行。

@@ -58,11 +58,26 @@
         </intent>
     </queries>
 
+    <!--
+      允许明文 HTTP（`usesCleartextTraffic`）。
+
+      Android 9（API 28）起默认禁止明文 HTTP。而 Shadow Core 是**局域网自建服务**：
+      跑在 PC 上、由 `uvicorn` 直接监听 8000，没有证书也没有域名，只能是 `http://`。
+      不打开这个开关，手机端「远程指挥」的每一次请求都会失败在
+      `Cleartext HTTP traffic to 192.168.x.x not permitted`——错误看起来像网络问题，
+      实际是平台策略。
+
+      代价说清楚：这等于允许本 App 向任意 http 地址发请求。可接受的原因是
+      设备端点本来就只在「你信任的局域网」里用（见 `warn_lan_exposure`），
+      且 App 不发起任何非用户填写的地址。真要和公网 Core 通信时，应当换成 https
+      并把这个开关关掉。
+    -->
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
         android:theme="@style/ShadowTheme">
 
         <activity

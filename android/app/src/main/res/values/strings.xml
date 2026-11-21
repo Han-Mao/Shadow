@@ -37,4 +37,23 @@
     <string name="notification_channel_description">Shadow 正在作为设备端点运行</string>
     <string name="notification_title">Shadow 设备端点运行中</string>
     <string name="notification_text">端口 %1$d，等待 Shadow Core 连接</string>
+
+    <!--
+      「远程指挥」区。注意和上面「给 Shadow Core 的连接信息」区分开：
+      那里是 **Core → 手机**（Core 连端点要填的地址令牌），
+      这里是 **手机 → Core**（手机下命令要填的地址令牌）。
+      两组值不一样，混了会出现「地址填对了但一直 401」。
+    -->
+    <string name="section_remote">远程指挥</string>
+    <string name="hint_remote_scope">Core 跑在 PC 上，这里只把指令发过去；手机仍然只负责执行。需要手机与 PC 在同一局域网。</string>
+    <string name="hint_core_url">Core 地址，例如 192.168.1.10:8000</string>
+    <string name="hint_core_token">Core 的 API 令牌（没开鉴权可留空）</string>
+    <string name="hint_command">要手机做什么，例如：打开微信给张三发「晚上开会」</string>
+    <string name="action_test_core">测连通</string>
+    <string name="action_send_command">发送给 Core</string>
+    <string name="state_testing_core">正在探活…</string>
+    <string name="state_sending">正在发给 Core…</string>
+    <string name="warn_command_empty">先写要手机做什么</string>
+    <string name="state_task_submitted">已提交，任务 %1$s\n正在跟踪状态…</string>
+    <string name="state_task_line">任务 %1$s\n状态：%2$s（%3$s）</string>
 </resources>
