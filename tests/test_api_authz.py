@@ -27,6 +27,7 @@ def authz_api(tmp_path, monkeypatch):
     import agent.runtime as runtime_mod
     from agent.classifier import TaskClassifier
     from agent.runtime import AgentRuntime
+    from agent.execution import ExecutionService
     from agent.scheduler import TaskScheduler
     from agent.task_manager import TaskManager
     from api import server
@@ -34,7 +35,14 @@ def authz_api(tmp_path, monkeypatch):
     from device.session import DeviceSession
     from fakes import FakeDevice
     from models.state import Observation
-    from storage import CheckpointStore, EventLog, TaskStore, TrajectoryStore
+    from storage import (
+        CheckpointStore,
+        Database,
+        EventLog,
+        ExecutionStore,
+        TaskStore,
+        TrajectoryStore,
+    )
     from storage.audit_log import AuditLog
 
     monkeypatch.setenv("SHADOW_API_TOKEN", TOKEN)
@@ -50,6 +58,13 @@ def authz_api(tmp_path, monkeypatch):
     trajectory = TrajectoryStore(root=tmp_path / "trajectories")
     event_log = EventLog(tmp_path / "events")
     audit = AuditLog(tmp_path / "audit")
+
+    # 执行记录必须也指向临时目录：`/actions`、`/tap` 走的是**模块级**
+    # `execution_service`，漏绑就会把替身设备的执行记录写进真实的
+    # `artifacts/state/shadow.db`（实测一次全量 +4 行，累积 128 行才发现）。
+    exec_db = Database(tmp_path / "shadow.db")
+    execution_store = ExecutionStore(exec_db)
+    execution_service = ExecutionService(execution_store, event_log=event_log)
 
     runtime = AgentRuntime(
         pool,
@@ -77,6 +92,9 @@ def authz_api(tmp_path, monkeypatch):
         ("runtime", runtime),
         ("scheduler", scheduler),
         ("manager", manager),
+        ("db", exec_db),
+        ("execution_store", execution_store),
+        ("execution_service", execution_service),
     ):
         monkeypatch.setattr(server, name, value)
 

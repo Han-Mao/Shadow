@@ -144,6 +144,7 @@ def secured_api(tmp_path, monkeypatch):
 
     import agent.runtime as runtime_mod
     from agent.classifier import TaskClassifier
+    from agent.execution import ExecutionService
     from agent.runtime import AgentRuntime
     from agent.scheduler import TaskScheduler
     from agent.task_manager import TaskManager
@@ -153,7 +154,14 @@ def secured_api(tmp_path, monkeypatch):
     from fakes import FakeDevice
     from models.action import Action, ActionType, Decision
     from models.state import Observation
-    from storage import CheckpointStore, EventLog, TaskStore, TrajectoryStore
+    from storage import (
+        CheckpointStore,
+        Database,
+        EventLog,
+        ExecutionStore,
+        TaskStore,
+        TrajectoryStore,
+    )
     from storage.audit_log import AuditLog
 
     monkeypatch.setenv("SHADOW_API_TOKEN", TOKEN)
@@ -167,6 +175,13 @@ def secured_api(tmp_path, monkeypatch):
     trajectory = TrajectoryStore(root=tmp_path / "trajectories")
     event_log = EventLog(tmp_path / "events")
     audit = AuditLog(tmp_path / "audit")
+
+    # 执行记录必须也指向临时目录（与 test_api / test_api_authz 的夹具保持一致）：
+    # `/actions`、`/tap` 走的是**模块级** `execution_service`，漏绑就会把替身设备的
+    # 执行记录写进真实的 `artifacts/state/shadow.db`。
+    exec_db = Database(tmp_path / "shadow.db")
+    execution_store = ExecutionStore(exec_db)
+    execution_service = ExecutionService(execution_store, event_log=event_log)
 
     runtime = AgentRuntime(
         session,
@@ -194,6 +209,9 @@ def secured_api(tmp_path, monkeypatch):
         ("runtime", runtime),
         ("scheduler", scheduler),
         ("manager", manager),
+        ("db", exec_db),
+        ("execution_store", execution_store),
+        ("execution_service", execution_service),
     ):
         monkeypatch.setattr(server, name, value)
 

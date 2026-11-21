@@ -34,8 +34,10 @@ def api(tmp_path, monkeypatch):
     """重建 API 的依赖装配，全部指向临时目录与假设备。"""
     from fastapi.testclient import TestClient
 
+    from agent.execution import ExecutionService
     from api import server
     from device.pool import DevicePool
+    from storage import Database, ExecutionStore
 
     session = DeviceSession(FakeDevice(), serial="fake-serial")
     # 设备直连端点现在按 DevicePool 选设备（V2.2 §八），所以池也要指向替身，
@@ -46,6 +48,18 @@ def api(tmp_path, monkeypatch):
     trajectory = TrajectoryStore(root=tmp_path / "trajectories")
 
     event_log = EventLog(tmp_path / "events")
+
+    # 执行记录（execution_store / execution_service）也必须指向临时目录。
+    #
+    # 漏了它们的后果很具体：`/actions`、`/tap` 这些端点走的是**模块级**
+    # `execution_service`，于是跑一次全量测试就往真实的 `artifacts/state/shadow.db`
+    # 写进几条替身设备的执行记录——**测试全绿，本地开发库被悄悄污染**。
+    # 实测过：一次全量 +4 行，累积到 128 行才发现。这类缺陷测试自己永远看不出来，
+    # 只能事后查真实库。`db` 也一并绑：`/confirm` 会 `with db.transaction()`，
+    # 不绑的话那个事务开在真实库上（虽然不写数据，但没理由让它亲近真库）。
+    exec_db = Database(tmp_path / "shadow.db")
+    execution_store = ExecutionStore(exec_db)
+    execution_service = ExecutionService(execution_store, event_log=event_log)
 
     runtime = AgentRuntime(
         session,
@@ -69,6 +83,9 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "runtime", runtime)
     monkeypatch.setattr(server, "scheduler", scheduler)
     monkeypatch.setattr(server, "manager", manager)
+    monkeypatch.setattr(server, "db", exec_db)
+    monkeypatch.setattr(server, "execution_store", execution_store)
+    monkeypatch.setattr(server, "execution_service", execution_service)
 
     client = TestClient(server.app, raise_server_exceptions=False)
     scheduler.start()
