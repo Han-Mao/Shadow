@@ -7,9 +7,17 @@ bluewhale-shadow-phone/
 docs/
 DEVLOG.md
 
-# 开发侧本地维护、不随仓库发布：运行时不需要它们（V2.5 起）
-# 需要某一轮的测试基线时，可从历史提交里取回（git checkout <commit> -- tests）
-tests/
+# tests/ **入库**（2026-11-21 起）。
+#
+# V2.5 那会儿把它排除了，理由是「开发侧本地维护、运行时不需要」。代价后来才显出来：
+# clone 下来没有任何测试可跑，于是
+#   · CI 只能做语法 + 冒烟，真正的 400+ 用例在仓库外；
+#   · 每一轮修完测试都只留在某台机器上，下一轮要从历史提交里捞（捞回来的还是旧版）；
+#   · 修好的回归守卫（比如「读锁屏失败要返回 None 而不是抛 NameError」）没人继承。
+#
+# 入库前已扫过一遍敏感信息：无 API key / 私钥 / 本机绝对路径 / 内网地址 / 真实账号，
+# 仅有的两个 token 是测试夹具里的假值（`s3cret-operator-token` / `op-token`）。
+# 测试全部离线（FakeDevice + 打桩 VLM），不需要 adb / 模拟器 / API Key。
 
 # scripts/ 里的演示与运维脚本**随仓库发布**（demo_preemption / replay_task 是门面，
 # clone 下来就能跑），只忽略缓存
