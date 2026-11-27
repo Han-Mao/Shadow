@@ -17,6 +17,7 @@ import httpx
 from models.action import COMPLETION_ACTION_TYPES, Action, ActionRisk, ActionType, Decision, Point
 from models.task_plan import TaskPlan
 from models.task_relation import TaskRelationResult
+from privacy import egress
 
 from . import elements
 
@@ -484,6 +485,11 @@ def _post_chat_completions(url: str, headers: dict[str, str], payload: dict[str,
     主循环的重试只作用于 action 维度；VLM 自己若不重试，一次限流或网络抖动就会
     连锁触发无谓的 Re-plan，甚至让整个任务失败。
     """
+    # 出口兜底断言（PRIVACY.md P0-1）。放在重试循环**之外**：策略拦截重试没有意义，
+    # 而且这里就在 `httpx.post` 前面——任何绕过 `_call_vlm` 的新调用点都会撞在这里，
+    # 而不是把截图静悄悄发出去。
+    egress.assert_outbound(payload)
+
     last_error = ""
     for attempt in range(1, VLM_MAX_ATTEMPTS + 1):
         try:
@@ -670,6 +676,9 @@ def _call_vlm(
     不给就是改造前的纯文本行为——老调用点一行不用改。
     """
     primary = _primary_config()
+    # 隐私出口（PRIVACY.md P0-1/P0-4）：在这里做一次，主备两条路径都覆盖。
+    # 放进 `_call_once` 会因为主备切换而重复处理（幂等但白做一遍，审计也会记两遍）。
+    messages = egress.sanitize(messages)
     try:
         return _call_once(primary, messages, schema=schema, max_tokens=max_tokens)
     except VlmError as exc:

@@ -199,6 +199,7 @@ Shadow 每做一个动作都要先看屏幕，所以**每次决策都会把这�
 | `SHADOW_SHOT_TTL_MINUTES` | 截图保留时长（分钟）；截图是整屏内容，按短周期轮转清理 | `10` |
 | `SHADOW_SHOT_KEEP` | 无论多旧都至少保留的截图张数（防时钟跳变删到在用的那张） | `6` |
 | `SHADOW_KEEP_SCREENSHOTS` | 置 1 则**完全关闭**截图清理，用于排障 | 未设 |
+| `SHADOW_NO_SCREENSHOT_TO_CLOUD` | 置 1 则**任何截图都不许发给模型**（只发 UI 树）。用来量「不看图会损失多少」 | 未设 |
 | `SHADOW_DEVICE_BACKEND` | `adb`（默认）或 `android`；写错直接报错 | `adb` |
 | `SHADOW_ANDROID_BRIDGE_URL` / `_TOKEN` | 手机设备端点地址与令牌（路线 B） | 未设 |
 | `PORT` / `HOST` | API 端口 / 监听地址（非回环未配令牌拒绝启动） | `8010` / `127.0.0.1` |
