@@ -1,11 +1,15 @@
-# Shadow Android —— 手机侧设备层
+# Shadow Android —— 独立端侧 Core + 设备层
 
-这个目录实现方案文档（`../bluewhale-shadow-phone/手机部署方案.md`）§3–§6 的那一层：
+这个目录包含两部分：
+
+1. **独立端侧 Core（`core/`，默认主模式，无需 PC / ADB）**：纯 Kotlin 实现的领域模型、UI 树解析定位、云端 OpenAI 兼容 VLM 客户端、风险门禁（硬红线 `DENY` + 危险动作 `APPROVE` 弹窗确认）、执行闭环（含用户活动让位与墙钟超时）以及 SQLite 历史存储；
+2. **手机侧设备层（`device/` + `endpoint/`）**：
 
 ```
 AccessibilityService    →  UI 树（AccessibilityNodeInfo）/ 手势 / 全局动作 / 输入文字
-MediaProjection         →  截图
+MediaProjection         →  内存态截图（PNG 字节，不落盘）
 PackageManager + Intent →  启动应用
+BridgeHttpServer（可选） →  局域网设备端点（供 PC 侧 Python Core 联调）
 ```
 
 **它替代的是 ADB**。方案文档 §1 的核心判断是「手机自己当 Agent 主机时不该再通过 ADB
@@ -146,8 +150,9 @@ export VLM_BASE_URL=https://your-gateway/v1
 export VLM_API_KEY=...
 export VLM_MODEL=qwen-vl-max
 
-python -m uvicorn api.server:app --host 0.0.0.0 --port 8000
-# 或者直接跑一个任务：
+python -m uvicorn api.server:app --host 0.0.0.0 --port 8010
+# 或者用默认安全检查入口：
+#   HOST=0.0.0.0 SHADOW_API_TOKEN=<令牌> python -m api.server
 #   POST /tasks {"instruction": "打开淘宝，搜索机械键盘"}
 ```
 
@@ -160,7 +165,7 @@ Core 起来之后，**不需要回电脑**——App 首页最上面就是「远�
 
 | 字段 | 填什么 |
 |---|---|
-| Core 地址 | PC 的局域网地址 + 端口，如 `192.168.1.10:8000`（协议可省，默认补 `http://` 与 `:8000`） |
+| Core 地址 | PC 的局域网地址 + 端口，如 `192.168.1.10:8010`（协议可省，默认补 `http://` 与 `:8010`） |
 | API 令牌 | Core 侧的 `SHADOW_API_TOKEN`。**没开鉴权就留空** |
 
 填完「测连通」应当回「Core 在线」；然后写指令、点「发送给 Core」，下面的状态行会

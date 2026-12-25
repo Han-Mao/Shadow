@@ -199,7 +199,10 @@ class DeviceEndpointService : Service() {
     private fun foregroundTypes(withProjection: Boolean): Int {
         var types = 0
         if (isRunning) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        if (withProjection) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        // 投屏已建立时必须继续保留 MEDIA_PROJECTION 类型，否则后续启动端点降级类型会导致 Android 14+ 回收投屏。
+        if (withProjection || ScreenCapture.isReady()) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        }
         // 兜底：types 为 0 时 startForeground 会抛，而走到这里说明总有一件事要做。
         return if (types != 0) types else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
     }

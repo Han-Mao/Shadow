@@ -3,12 +3,12 @@
 一个以**长任务执行可靠性**为核心的 Mobile Agent 框架：动作抽象、多设备调度、
 任务状态机、崩溃恢复与执行验证，而不是「LLM → click() → 结束」的一发式脚本。
 
-> **当前版本最准确的定位**（V5）
+> **当前版本最准确的定位**（V5 + 端侧独立 MVP）
 >
-> Shadow 面向的目标是「手机 Agent 能在用户正常使用手机的同时后台执行任务」。
-> **到目前为止做到的是**：面向长任务的任务调度、抢占恢复、用户活动感知与执行平面抽象——
-> 用户一碰手机，Agent 会在安全点落检查点并暂停，用户停手后自动恢复，
-> 且**永远不会**和用户在同一个屏幕上抢动作。
+> Shadow 面向的目标是「手机 Agent 能在不打扰用户的前提下可靠完成长任务」，目前提供两种运行形态：
+>
+> 1. **Android 独立运行模式（推荐，无需电脑 / ADB）**：手机本机运行纯 Kotlin Core（`android/.../core/`：Observe → Think → RiskGate → SafePoint → Act 闭环、UI 树解析与定位、硬红线拦截与危险动作弹窗确认、用户活动自动让位、墙钟超时、内存态截图与 SQLite 历史），直连你配置的 OpenAI 兼容云端 VLM API。
+> 2. **PC / 服务端模式（Python 参考实现与多设备基线）**：完整的任务分类与指令注入、多设备调度抢占、Checkpoint 崩溃对账与事件回放（440 个离线单测），可通过 ADB 或局域网设备端点（路线 B）控制真机/模拟器。
 >
 > **还没有做到的是**：真正独立的 Shadow Display，因此第三方 App 的
 > **后台并行执行仍处于架构预留阶段**（不是「已实现」）。现有 Android 权限组合
@@ -16,6 +16,22 @@
 > 详见下文〈执行平面〉一节。
 
 ## 架构
+
+### 1. Android 独立 App（Kotlin Core + 云端 VLM）
+
+```
+  MainActivity（VLM 配置 / 下发任务 / 危险动作确认面板 / 任务历史）
+       │
+  StandaloneTaskManager + SqliteTaskStore（单机串行执行 + SQLite 历史）
+       │
+  StandaloneAgentRuntime ── Observe → Think → RiskGate → SafePoint → Act
+       │                                      (DENY/APPROVE) (用户让位/墙钟超时)
+       ├── ModelPort  → CloudVlmClient（OpenAI 兼容 HTTPS，支持无图隐私模式）
+       ├── UiTreeParser（XML 解析 / 视觉序编号 / 坐标反查）
+       └── DevicePort → LocalDevicePort → AndroidBridgeImpl（无障碍 + MediaProjection）
+```
+
+### 2. PC / 服务端 Core（Python 参考实现与多设备编排）
 
 ```
                  FastAPI ── HTTP 契约（/tasks /executions /devices /events）
@@ -89,9 +105,9 @@ python scripts/replay_task.py <task_id>
   开始执行任务 A ... 完成                     → 从恢复点继续
 ```
 
-真正的「危险动作会停住等人确认」这条（发消息是 DANGEROUS、`submit` 语义），
-由 `tests/test_scenarios.py` 覆盖——演示与测试用的是同一套 Runtime，区别只在
-测试用 FakeDevice 断言、脚本用 PrintedDevice 打印。
+真正的「危险动作会停住等人确认」这条（发消息/付款是 DANGEROUS），
+在 Python 侧由 `tests/test_risk_gate.py`、`tests/test_runtime.py`、`tests/test_api_auth.py` 覆盖，
+在 Android 独立侧由 `RiskGateTest` 与 `StandaloneAgentRuntimeTest` 覆盖。
 
 ## 部署到手机
 
@@ -190,9 +206,9 @@ Shadow 每做一个动作都要先看屏幕，所以**每次决策都会把这�
 | 指本地模型（Ollama / vLLM） | 不会 | 需要 GPU。CPU 实测 9B 模型约 **50 秒/步**（16 核），不可用 |
 | 不用模型，纯 UI 树规则驱动 | 不会 | 步骤要自己写，界面一变就废 |
 
-截图本身按**短期工作副本**对待：默认只留 10 分钟（`SHADOW_SHOT_TTL_MINUTES`），
-无论多旧至少保留最新 6 张（`SHADOW_SHOT_KEEP`），跑完/崩溃留下的会在下次采集时清掉。
-排障要看久一点就设 `SHADOW_KEEP_SCREENSHOTS=1`，**用完记得关回去**。
+截图本身按**短期工作副本**对待：
+- **Android 独立模式**：截图通过 `ScreenFrame` **全程仅在内存流转、不落盘**；勾选「无图隐私模式」后连 base64 编码都直接跳过，仅发送 UI 树文本。
+- **Python 服务端模式**：默认落盘只留 10 分钟（`SHADOW_SHOT_TTL_MINUTES`），无论多旧至少保留最新 6 张（`SHADOW_SHOT_KEEP`），跑完/崩溃留下的会在下次采集时清掉。排障要看久一点就设 `SHADOW_KEEP_SCREENSHOTS=1`，**用完记得关回去**。
 
 ⚠️ 目前**没有**「支付/银行界面不截图」的自动保护——那类界面一旦被采集，
 内容就已经在请求里了。真要在这些场景用，先切到不出机器的方案。
@@ -228,7 +244,7 @@ Shadow 每做一个动作都要先看屏幕，所以**每次决策都会把这�
 | **FastAPI + uvicorn** | HTTP 契约清晰、原生异步；`wait=true` 走后台执行 + 轮询，不占请求线程 |
 | **pydantic v2** | `Task`/`Action`/`Checkpoint` 全是强类型模型，状态迁移有结构保证 |
 | **SQLite（WAL + 单库）** | 任务/恢复点/事件/票据/执行记录**同一份 `shadow.db`**，靠事务 + revision CAS 解决跨文件一致性与多进程顺序；单机部署零依赖 |
-| **纯 Kotlin（零 androidx）** | 手机设备层只用 `android.*`/`java.*`/`org.json`，所以无需 Android Studio 也能 `aapt2+kotlinc+d8` 打出 APK |
+| **纯 Kotlin（零 androidx / 零第三方库）** | Android 端侧独立 Core 与设备层均只用 `android.*`/`java.*` 标准库，无需 Android Studio 也能 `aapt2+kotlinc+d8` 打出 <1 MB 的可安装 APK，且核心逻辑可直接跑 JVM 单测 |
 | **VLM 走 HTTP、可替换** | 只认 OpenAI 兼容接口（`VLM_BASE_URL`），云端 Qwen / 本地 vLLM / Ollama 都只是三个环境变量的事 |
 | **无 ADB 依赖的 Android 后端** | `AccessibilityService` + `MediaProjection` 取代 ADB 控制自己，中文输入走 `ACTION_SET_TEXT`，不装 ADB Keyboard |
 
