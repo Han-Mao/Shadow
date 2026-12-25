@@ -79,8 +79,9 @@ class ModelConfig:
 # 服务会直接 400）。所以默认 `auto`——先带上试，被拒就退回纯文本模式并记住，
 # 本进程内不再尝试。**降级路径就是改造前的老路径**，行为完全不变。
 STRUCTURED_OUTPUT_MODE = os.getenv("VLM_STRUCTURED_OUTPUT", "auto").strip().lower()
-_STRUCTURED_OK: bool | None = None
-"""三态：None 未定 / True 该网关支持 / False 已确认不支持（本进程内不再尝试）。"""
+_STRUCTURED_OK: dict[tuple[str, str], bool] = {}
+"""按 (base_url, model) 缓存网关是否支持结构化输出：未命中=未定 / True=支持 / False=不支持。
+避免主备两个不同网关共用一个全局开关，互相污染。"""
 
 # ---- Prompt 版本（v4.5 §七 P1）----
 #
@@ -255,6 +256,27 @@ _VERIFY_JSON_SCHEMA["schema"]["properties"]["result"]["enum"] = list(_VERIFY_VAL
 def _encode_image(path: str | Path) -> str:
     data = Path(path).read_bytes()
     return base64.b64encode(data).decode("utf-8")
+
+
+def _image_part(path: str | Path, stage: str) -> dict[str, Any] | None:
+    """构造 image_url 消息块；关闭截图外发时直接跳过读盘与 base64 编码。"""
+    if egress.no_screenshot_mode():
+        return None
+    return {
+        "type": "image_url",
+        "image_url": {
+            "url": f"data:image/png;base64,{_encode_image(path)}",
+            "detail": _image_detail(stage),
+        },
+    }
+
+
+def _user_message(prompt: str, *image_parts: dict[str, Any] | None) -> list[dict[str, Any]]:
+    content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for part in image_parts:
+        if part is not None:
+            content.append(part)
+    return [{"role": "user", "content": content}]
 
 
 def _extract_json(text: str) -> dict[str, Any]:
@@ -541,7 +563,9 @@ def _fallback_config(primary: ModelConfig) -> ModelConfig | None:
     )
 
 
-def _wants_structured_output(schema: dict[str, Any] | None) -> bool:
+def _wants_structured_output(
+    schema: dict[str, Any] | None, config: ModelConfig | None = None
+) -> bool:
     """这次调用要不要带 `response_format`。
 
     `auto`（默认）先用、被拒再退；`on` 强制带（调私有网关时想早点发现不支持）；
@@ -554,7 +578,9 @@ def _wants_structured_output(schema: dict[str, Any] | None) -> bool:
         return False
     if mode in ("on", "1", "true", "force"):
         return True
-    return _STRUCTURED_OK is not False
+    if config is None:
+        return True
+    return _STRUCTURED_OK.get((config.base_url, config.model)) is not False
 
 
 _SCHEMA_REJECTION_HINTS = ("response_format", "json_schema", "structured", "schema")
@@ -602,7 +628,7 @@ def _call_once(
     max_tokens: int | None = None,
 ) -> dict[str, Any]:
     """向**一个**端点发一次完整的请求（含重试与结构化输出降级）。"""
-    global _STRUCTURED_OK
+    endpoint_key = (config.base_url, config.model)
 
     if not config.api_key:
         if config.label == "primary":
@@ -615,7 +641,7 @@ def _call_once(
         "messages": messages,
         "max_tokens": VLM_MAX_TOKENS if max_tokens is None else max_tokens,
     }
-    if _wants_structured_output(schema):
+    if _wants_structured_output(schema, config):
         payload["response_format"] = {"type": "json_schema", "json_schema": schema}
 
     url = f"{config.base_url}/chat/completions"
@@ -641,10 +667,10 @@ def _call_once(
     # 这是本次改造的核心保证：**改造前的老路径必须随时可用**。否则「换个网关就跑不起来」
     # 会比原来偶尔的解析失败糟糕得多。
     if "response_format" in payload and _is_schema_rejection(resp):
-        _STRUCTURED_OK = False
+        _STRUCTURED_OK[endpoint_key] = False
         logger.warning(
             "模型 %s 的网关不支持 response_format（HTTP %s），已退化为纯文本 JSON 模式，"
-            "本进程内不再尝试结构化输出",
+            "本进程内不再对该端点尝试结构化输出",
             config.model,
             resp.status_code,
         )
@@ -658,8 +684,8 @@ def _call_once(
         raise VlmError(f"VLM 请求失败（{config.label}:{config.model}）: {exc}") from exc
 
     if "response_format" in payload:
-        # 带上并成功了 → 记下这个网关支持，后续调用不必再试探
-        _STRUCTURED_OK = True
+        # 带上并成功了 → 记下这个端点支持，后续调用不必再试探
+        _STRUCTURED_OK[endpoint_key] = True
 
     return _extract_message(resp)
 
@@ -707,20 +733,8 @@ def generate_plan(instruction: str, screenshot_path: str, ui_tree: str | None) -
     模型不按 prompt 给（只给步骤数组、或干脆只给字符串）时**降级而不是报错**：
     计划缺失只影响提示质量，不该让任务直接失败。
     """
-    image_b64 = _encode_image(screenshot_path)
     prompt = build_plan_prompt(instruction, screenshot_path, ui_tree)
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{image_b64}", "detail": _image_detail("plan")},
-                },
-            ],
-        }
-    ]
+    messages = _user_message(prompt, _image_part(screenshot_path, "plan"))
 
     try:
         content = _call_vlm(
@@ -771,30 +785,20 @@ def decide_next_action(
     `progress_digest` 是「这一趟走过什么」的有界摘要（`agent.digest`），
     补「最近 5 步」够不着的那段记忆。
     """
-    image_b64 = _encode_image(screenshot_path)
     prompt = build_decision_prompt(
         instruction, screenshot_path, ui_tree, history or [], plan or [], current_step_goal,
         plan_context, progress_digest,
     )
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{image_b64}", "detail": _image_detail("decide")},
-                },
-            ],
-        }
-    ]
+    messages = _user_message(prompt, _image_part(screenshot_path, "decide"))
 
     try:
         content = _call_vlm(messages, schema=_DECISION_JSON_SCHEMA)["content"]
         data = _extract_json(content)
-    except VlmParseError:
+    except VlmError:
+        # 保留原始异常类型：网络/鉴权/限流是 VlmError，解析失败才是 VlmParseError，
+        # 上层据此决定是否值得 Re-plan。
         raise
-    except (VlmError, json.JSONDecodeError) as exc:
+    except json.JSONDecodeError as exc:
         raise VlmParseError(f"无法解析 VLM 响应: {exc}") from exc
 
     return _parse_decision(data, prompt_version=PROMPT_VERSION_DECIDE)
@@ -807,27 +811,15 @@ def replan_action(
     history: list[dict[str, Any]] | None = None,
 ) -> Action:
     """结构化 Re-plan：换一种执行方式，而不是重发同一个动作。"""
-    image_b64 = _encode_image(screenshot_path)
     prompt = build_replan_prompt(context, ui_tree)
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{image_b64}", "detail": _image_detail("decide")},
-                },
-            ],
-        }
-    ]
+    messages = _user_message(prompt, _image_part(screenshot_path, "decide"))
 
     try:
         content = _call_vlm(messages, schema=_DECISION_JSON_SCHEMA)["content"]
         data = _extract_json(content)
-    except VlmParseError:
+    except VlmError:
         raise
-    except (VlmError, json.JSONDecodeError) as exc:
+    except json.JSONDecodeError as exc:
         raise VlmParseError(f"无法解析 Re-plan 响应: {exc}") from exc
 
     return _parse_decision(data, prompt_version=PROMPT_VERSION_REPLAN)
@@ -945,8 +937,6 @@ def verify_transition(
     解析不出合法取值时抛 `VlmVerifyError`——**绝不**默认当成功。
     空对象、乱码、未知枚举都会走这条路，由 verifier 按「证据不足」处置。
     """
-    pre_b64 = _encode_image(pre_screenshot_path)
-    post_b64 = _encode_image(post_screenshot_path)
     prompt = (
         "你正在评估一次 Android 设备操作是否有效。\n"
         f"任务：{instruction}\n"
@@ -954,22 +944,11 @@ def verify_transition(
         "请比较两张截图，判断操作是否让页面进入预期状态。"
         "返回 JSON：{\"result\": \"ok|error|done\", \"reason\": \"简短原因\"}"
     )
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{pre_b64}", "detail": _image_detail("verify")},
-                },
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/png;base64,{post_b64}", "detail": _image_detail("verify")},
-                },
-            ],
-        }
-    ]
+    messages = _user_message(
+        prompt,
+        _image_part(pre_screenshot_path, "verify"),
+        _image_part(post_screenshot_path, "verify"),
+    )
 
     try:
         content = _call_vlm(messages, schema=_VERIFY_JSON_SCHEMA)["content"]

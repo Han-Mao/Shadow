@@ -678,9 +678,14 @@ def devices(request: Request):
             continue
         session_item = device_pool.require(serial)
         items.append({"serial": serial, **session_item.snapshot(), "state": session_item.controller.state()})
-    # V3.3 §1：以前这里写死 `adb.serial`（模块级的 ADB 控制器），是「ADB 泄漏进核心」
-    # 的典型一处——换成 Android 后端后那个全局对象语义就变了。主设备应当是池里的第一台。
-    return {"count": len(items), "devices": items, "primary": device_pool.first().serial}
+    # V3.3 §1：主设备取池里第一台；受限令牌只暴露其授权范围内的第一台，
+    # 避免向无权访问主设备的令牌泄露未授权设备的 serial。
+    primary = (
+        device_pool.first().serial
+        if allowed is None
+        else (items[0]["serial"] if items else None)
+    )
+    return {"count": len(items), "devices": items, "primary": primary}
 
 
 def _artifact_dir_for(session_item) -> Path:

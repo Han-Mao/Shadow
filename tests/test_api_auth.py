@@ -406,3 +406,15 @@ def test_confirmation_token_carries_jti_and_precheck_is_idempotent():
     assert auth.verify_confirmation_token(token, "operator-A", "t1", "fp-aaa", 1)[0], (
         "预检不该消费令牌"
     )
+
+
+def test_principals_rejects_blank_device_entry(monkeypatch):
+    """devices 配成 [""] 不能静默退化成「不限设备」（fail-open），必须判定为配置错误。"""
+    monkeypatch.setenv(
+        "SHADOW_API_PRINCIPALS",
+        '{"alice": {"token": "t-alice", "devices": [""]}}',
+    )
+    table = auth.configured_tokens()
+    assert table == {}
+    assert auth.config_error() is not None
+    assert "空字符串" in auth.config_error()

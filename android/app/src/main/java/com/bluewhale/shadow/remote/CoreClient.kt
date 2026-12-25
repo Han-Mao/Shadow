@@ -42,12 +42,12 @@ object CoreClient {
 
     private class Raw(val code: Int, val body: String)
 
-    private const val DEFAULT_PORT = 8000
+    private const val DEFAULT_PORT = 8010
 
     /**
      * 把用户随手填的地址补成可用的 base url。
      *
-     * 允许三种写法：`192.168.1.10`、`192.168.1.10:8000`、`http://192.168.1.10:8000/`。
+     * 允许三种写法：`192.168.1.10`、`192.168.1.10:8010`、`http://192.168.1.10:8010/`。
      * 不补全的话最常见的一次失败是「忘写 http://」，而 `URL()` 抛出的
      * `MalformedURLException: no protocol` 对普通用户等于没说。
      */
@@ -57,7 +57,7 @@ object CoreClient {
         if (!text.startsWith("http://") && !text.startsWith("https://")) {
             text = "http://$text"
         }
-        // 只填了 IP 没填端口时补默认端口（Core 默认监听 8000）
+        // 只填了 IP 没填端口时补默认端口（Core 默认监听 8010，见 api/server.py）
         val afterScheme = text.substringAfter("://")
         if (!afterScheme.contains(':') && !afterScheme.contains('/')) {
             text = "$text:$DEFAULT_PORT"
@@ -68,7 +68,7 @@ object CoreClient {
     /** 探活。`/health` 不需要令牌，所以「地址通不通」可以单独验证。 */
     fun health(baseUrl: String): Response {
         val base = normalize(baseUrl)
-        if (base.isEmpty()) return Response(false, "先填 Core 地址，例如 192.168.1.10:8000")
+        if (base.isEmpty()) return Response(false, "先填 Core 地址，例如 192.168.1.10:8010")
         return guard {
             val raw = send(base, "/health", "GET", null, null, 4000)
             if (raw.code in 200..299) {

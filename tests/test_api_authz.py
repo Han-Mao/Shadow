@@ -417,3 +417,15 @@ def test_observe_reports_generation_and_stability(authz_api, monkeypatch):
 
     second = client.post("/observe?device_serial=emu-1", headers=hdr()).json()
     assert second["stable"] is False, "跨了写入的观察不能算稳定态"
+
+
+def test_devices_endpoint_does_not_leak_unauthorized_primary(authz_api, monkeypatch):
+    """受限令牌只能看到自己授权范围内的设备，primary 不能泄露未授权的主设备 serial。"""
+    client, *_ = authz_api
+    monkeypatch.setenv("SHADOW_API_DEVICE_ALLOW", EMU_2)
+
+    resp = client.get("/devices", headers=hdr())
+    assert resp.status_code == 200
+    body = resp.json()
+    assert [d["serial"] for d in body["devices"]] == [EMU_2]
+    assert body["primary"] == EMU_2

@@ -235,7 +235,7 @@ def main() -> int:
             print(f"  {i}. {item}")
     else:
         print("全部就绪，可以跑任务了：")
-        print('  curl -X POST http://127.0.0.1:8000/tasks '
+        print('  curl -X POST http://127.0.0.1:8010/tasks '
               '-H "Content-Type: application/json" '
               "-d '{\"instruction\": \"打开设置，查看电池电量\"}'")
     if blocked:

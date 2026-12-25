@@ -6,7 +6,7 @@
 而失败，或者更糟：跑到第一次决策才发现。
 
     python scripts/start_demo_core.py
-    python scripts/start_demo_core.py --port 8000
+    python scripts/start_demo_core.py --port 8010
     python scripts/start_demo_core.py --print-only      # 只检查变量，不启动
 
 **为什么不直接 `source` 那两个 .sh**：Windows 上写出来的文件可能是 CRLF，
@@ -50,7 +50,7 @@ def load_env_files(paths: tuple[str, ...]) -> dict[str, str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="启动 Shadow Core（真机演示）")
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--port", type=int, default=8010)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--print-only", action="store_true", help="只检查变量并退出，不启动服务")
     args = parser.parse_args()
@@ -97,13 +97,26 @@ def main() -> int:
     print(f"接口文档：http://{args.host}:{args.port}/docs")
     print()
     print("想在**手机上**发任务的话（另开一个终端保持这条连接）：")
-    print("  adb -s <手机序列号> reverse tcp:8000 tcp:8000")
-    print("  然后手机浏览器打开 http://127.0.0.1:8000/docs")
+    print(f"  adb -s <手机序列号> reverse tcp:{args.port} tcp:{args.port}")
+    print(f"  然后手机浏览器打开 http://127.0.0.1:{args.port}/docs")
     print("  → 展开 POST /tasks → Try it out → 填 instruction → Execute")
     print("  （走 adb 通道，绕开 Windows 防火墙；adb 一断 reverse 就没了）")
     print()
     print("Stop: Ctrl+C")
     print("=" * 68)
+
+    from api import auth
+
+    refusal = auth.bare_bind_refused(args.host)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 2
+    if auth.config_error():
+        print(
+            "SHADOW_API_PRINCIPALS 配置有误，拒绝启动：\n  " + str(auth.config_error()),
+            file=sys.stderr,
+        )
+        return 2
 
     import uvicorn
 

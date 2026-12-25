@@ -79,6 +79,7 @@ class BridgeHttpServer(
         private const val MAX_BODY_BYTES = 256 * 1024
 
         private const val MAX_HEADER_BYTES = 8 * 1024
+        private const val HEADER_TOO_LARGE = "\u0000HEADER_TOO_LARGE"
 
         /** 单连接的超时。必须大于最慢的一次设备操作（手势等待上界约 10s）。 */
         private const val SOCKET_TIMEOUT_MS = 30_000
@@ -147,7 +148,9 @@ class BridgeHttpServer(
                     lastError = exc.message
                     continue
                 }
-                runCatching { workers.execute { serve(client) } }
+                runCatching { workers.execute { serve(client) } }.onFailure {
+                    runCatching { client.close() }
+                }
             }
         }
     }
@@ -174,6 +177,10 @@ class BridgeHttpServer(
                 val output = BufferedOutputStream(client.getOutputStream())
 
                 val head = readHead(input) ?: return
+                if (head == HEADER_TOO_LARGE) {
+                    writeJson(output, 431, failure("请求头过大", CODE_BRIDGE_ERROR))
+                    return
+                }
                 val (requestLine, headers) = parseHead(head)
                 val (method, path) = parseRequestLine(requestLine) ?: run {
                     writeJson(output, 400, failure("请求行无法解析", CODE_BRIDGE_ERROR))
@@ -323,7 +330,7 @@ class BridgeHttpServer(
                 else -> 0
             }
         }
-        return buffer.toString("ISO-8859-1")
+        return HEADER_TOO_LARGE
     }
 
     private fun parseHead(head: String): Pair<String, Map<String, String>> {
@@ -411,6 +418,7 @@ class BridgeHttpServer(
         401 -> "Unauthorized"
         404 -> "Not Found"
         413 -> "Payload Too Large"
+        431 -> "Request Header Fields Too Large"
         else -> "Error"
     }
 

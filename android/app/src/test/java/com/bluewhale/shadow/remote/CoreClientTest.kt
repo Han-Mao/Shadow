@@ -19,7 +19,7 @@ class CoreClientTest {
 
     @Test
     fun bare_address_gets_scheme_and_default_port() {
-        assertEquals("http://192.168.1.10:8000", CoreClient.normalize("192.168.1.10"))
+        assertEquals("http://192.168.1.10:8010", CoreClient.normalize("192.168.1.10"))
     }
 
     @Test
@@ -29,13 +29,13 @@ class CoreClientTest {
 
     @Test
     fun trailing_slash_is_removed_and_scheme_kept() {
-        assertEquals("http://192.168.1.10:8000", CoreClient.normalize("http://192.168.1.10:8000/"))
+        assertEquals("http://192.168.1.10:8010", CoreClient.normalize("http://192.168.1.10:8010/"))
         assertEquals("https://core.example.com", CoreClient.normalize("https://core.example.com/"))
     }
 
     @Test
     fun surrounding_whitespace_is_trimmed() {
-        assertEquals("http://192.168.1.10:8000", CoreClient.normalize("  192.168.1.10  "))
+        assertEquals("http://192.168.1.10:8010", CoreClient.normalize("  192.168.1.10  "))
     }
 
     @Test

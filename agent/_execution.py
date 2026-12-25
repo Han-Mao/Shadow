@@ -33,6 +33,7 @@ from models.state import Observation, ObservationEpoch, StepOutcome
 from models.task import PAUSED_BY_USER, TERMINAL_STATUSES, Task, TaskEvent, TaskStatus
 from models.task_step import StepStatus, TaskStep
 from models.verification import ActionDispatch, ActionEffect, DispatchStatus, GoalVerification
+from privacy.egress import EgressBlocked
 from storage.event_log import (
     ACTION_DISPATCHED,
     ACTION_VERIFIED,
@@ -49,6 +50,7 @@ from storage.event_log import (
 from . import executor, observer, planner, reconciliation, verifier
 from .digest import build_digest
 from .planner import ReplanContext
+from vision.vlm import VlmError, VlmParseError
 
 if TYPE_CHECKING:
     # `SafePoint` 定义在 `agent/runtime.py`，而 runtime 反过来 import 本模块
@@ -979,6 +981,17 @@ class ExecutionMixin:
                 # 进度摘要：补「最近 5 步」够不着的那段记忆（`agent.digest`）
                 self._progress_digest(task, state),
             )
+        except EgressBlocked as exc:
+            logger.error("任务 %s 规划被隐私策略拦截，停止本次决策：%s", task.id, exc)
+            return None
+        except VlmParseError as exc:
+            logger.warning("任务 %s 规划响应解析失败，尝试 Re-plan: %s", task.id, exc)
+            return self._replan(task, state, observation, step, f"规划失败: {exc}")
+        except VlmError as exc:
+            # 网关/鉴权/限流/超时等底层调用失败（含重试与主备切换均已用尽）：
+            # 立刻 Re-plan 只会再打一次注定失败的请求，白耗模型预算。
+            logger.warning("任务 %s VLM 调用失败，跳过无效 Re-plan: %s", task.id, exc)
+            return None
         except Exception as exc:  # noqa: BLE001
             logger.warning("任务 %s 规划失败: %s", task.id, exc)
             return self._replan(task, state, observation, step, f"规划失败: {exc}")

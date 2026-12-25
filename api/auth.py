@@ -142,11 +142,21 @@ def _parse_principals(raw: str) -> tuple[dict[str, Principal], str | None]:
         if devices is None:
             device_set = frozenset()
         elif isinstance(devices, (list, tuple)):
-            device_set = frozenset(
-                text for text in (str(d).strip() for d in devices) if text and text != "*"
-            )
+            raw_items = [str(d).strip() for d in devices]
+            if any(not text for text in raw_items):
+                problems.append(f"{name}: devices 包含空字符串")
+                continue
+            device_set = frozenset() if "*" in raw_items else frozenset(raw_items)
         elif isinstance(devices, str):
-            device_set = _split_devices(devices.replace("*", ""))
+            raw_str = devices.strip()
+            if not raw_str or raw_str == "*":
+                device_set = frozenset()
+            else:
+                raw_parts = [part.strip() for part in raw_str.split(",")]
+                if any(not part for part in raw_parts):
+                    problems.append(f"{name}: devices 包含空项")
+                    continue
+                device_set = frozenset() if "*" in raw_parts else frozenset(raw_parts)
         else:
             problems.append(f"{name}: devices 必须是数组或逗号分隔字符串")
             continue

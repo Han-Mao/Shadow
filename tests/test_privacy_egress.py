@@ -179,3 +179,20 @@ def test_switch_recognises_common_false_words(monkeypatch):
     for raw in ("1", "true", "yes", "on"):
         monkeypatch.setenv(egress.ENV_NO_SCREENSHOT, raw)
         assert egress.no_screenshot_mode() is True, f"{raw!r} 应视为开启"
+
+
+def test_no_screenshot_mode_skips_reading_image_file(monkeypatch):
+    """开启无图模式后，构造请求时就不再读盘和 base64 编码截图。"""
+    monkeypatch.setenv(egress.ENV_NO_SCREENSHOT, "1")
+    seen: list[list[dict]] = []
+
+    def _fake_call_vlm(messages, *, schema=None, max_tokens=None):
+        seen.append(messages)
+        return {"content": '{"action_type": "back", "thought": "ok"}'}
+
+    monkeypatch.setattr(vlm, "_call_vlm", _fake_call_vlm)
+
+    # 传入一个不存在的文件路径：如果代码仍去读盘编码，这里会直接 FileNotFoundError
+    decision = vlm.decide_next_action("返回", "/nonexistent/should_not_be_read.png", None)
+    assert decision.action.type.value == "back"
+    assert seen and not egress.has_image({"messages": seen[0]})

@@ -399,3 +399,58 @@ def test_done_evidence_is_rendered_in_prompt():
 
     assert "goal_evidence" in text
     assert "risk_hint" in text
+
+
+def test_decide_and_replan_preserve_non_parse_vlm_error(monkeypatch, tmp_path):
+    """网络/鉴权/限流类 VlmError 不能被包成 VlmParseError，否则上层会误判并触发无效 Re-plan。"""
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    def _fail(*args, **kwargs):
+        raise VlmError("VLM 请求失败（primary:gpt-4o）: 401 Unauthorized")
+
+    monkeypatch.setattr(vlm, "_call_vlm", _fail)
+
+    with pytest.raises(VlmError) as decide_exc:
+        vlm.decide_next_action("打开设置", str(shot), None)
+    assert type(decide_exc.value) is VlmError
+
+    with pytest.raises(VlmError) as replan_exc:
+        vlm.replan_action({"task": "打开设置"}, str(shot), None)
+    assert type(replan_exc.value) is VlmError
+
+
+def test_structured_output_cache_is_isolated_per_endpoint(monkeypatch):
+    """备用网关不支持 response_format 时，不应污染主模型的结构化输出缓存。"""
+    monkeypatch.setattr(vlm, "_STRUCTURED_OK", {})
+    primary = vlm.ModelConfig("primary", "https://primary.example/v1", "k1", "model-a")
+    fallback = vlm.ModelConfig("fallback", "https://fallback.example/v1", "k2", "model-b")
+
+    seen_payloads: list[tuple[str, bool]] = []
+
+    def _fake_post(url, headers, payload):
+        has_rf = "response_format" in payload
+        seen_payloads.append((url, has_rf))
+        if "fallback.example" in url and has_rf:
+            return vlm.httpx.Response(
+                400,
+                json={"error": "response_format json_schema not supported"},
+                request=vlm.httpx.Request("POST", url),
+            )
+        return FakeResponse(200, {"choices": [{"message": {"content": '{"action_type":"back"}'}}]})
+
+    monkeypatch.setattr(vlm, "_post_chat_completions", _fake_post)
+
+    # 1. 主模型成功支持结构化输出
+    vlm._call_once(primary, [{"role": "user", "content": "hi"}], schema=vlm._DECISION_JSON_SCHEMA)
+    # 2. 备用模型拒绝 response_format 并自动退化
+    vlm._call_once(fallback, [{"role": "user", "content": "hi"}], schema=vlm._DECISION_JSON_SCHEMA)
+    # 3. 主模型再次调用时仍应携带 response_format
+    vlm._call_once(primary, [{"role": "user", "content": "hi"}], schema=vlm._DECISION_JSON_SCHEMA)
+
+    assert seen_payloads == [
+        ("https://primary.example/v1/chat/completions", True),
+        ("https://fallback.example/v1/chat/completions", True),
+        ("https://fallback.example/v1/chat/completions", False),
+        ("https://primary.example/v1/chat/completions", True),
+    ]
