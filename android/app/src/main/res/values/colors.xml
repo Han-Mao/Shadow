@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shadow 深邃翠绿暗色设计系统 -->
+    <color name="bg_canvas">#0B1114</color>
+    <color name="bg_card">#131C21</color>
+    <color name="bg_card_stroke">#1F2D35</color>
+    <color name="bg_input">#0D1519</color>
+    <color name="bg_input_stroke">#263740</color>
+    <color name="bg_log">#090E11</color>
+
+    <color name="brand_primary">#10A37F</color>
+    <color name="brand_primary_pressed">#0C7D61</color>
+    <color name="brand_disabled">#223339</color>
+
+    <color name="btn_secondary">#1B272E</color>
+    <color name="btn_secondary_stroke">#2C3E4A</color>
+
+    <color name="danger_bg">#241418</color>
+    <color name="danger_stroke">#7A323A</color>
+    <color name="danger_primary">#E04350</color>
+    <color name="danger_disabled">#3A2327</color>
+
+    <color name="badge_ready_bg">#1D10A37F</color>
+    <color name="badge_ready_stroke">#4D10A37F</color>
+    <color name="badge_ready_text">#3AD1A7</color>
+
+    <color name="badge_warn_bg">#292011</color>
+    <color name="badge_warn_stroke">#55F5B74F</color>
+    <color name="badge_warn_text">#F5B74F</color>
+
+    <color name="text_primary">#F1F5F8</color>
+    <color name="text_secondary">#94A6B2</color>
+    <color name="text_hint">#5E727F</color>
+</resources>

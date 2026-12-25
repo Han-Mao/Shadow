@@ -7,6 +7,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -203,15 +205,19 @@ class MainActivity : Activity(), StandaloneTaskManager.Observer {
 
     private fun testVlmConnection() {
         val cfg = saveVlmInputs()
+        vlmTestState.visibility = View.VISIBLE
         if (cfg.apiKey.isBlank()) {
+            vlmTestState.setTextColor(Color.parseColor("#F5B74F"))
             vlmTestState.text = getString(R.string.warn_vlm_key_empty)
             return
         }
+        vlmTestState.setTextColor(Color.parseColor("#94A6B2"))
         vlmTestState.text = getString(R.string.state_testing_vlm)
         Thread {
             val (ok, msg) = StandaloneContainer.vlmClient(this).testConnection()
             runOnUiThread {
-                vlmTestState.text = (if (ok) "✓ " else "✗ ") + msg
+                vlmTestState.setTextColor(Color.parseColor(if (ok) "#3AD1A7" else "#FF7A85"))
+                vlmTestState.text = (if (ok) "● " else "● ") + msg
                 refreshReadiness()
             }
         }.start()
@@ -261,6 +267,7 @@ class MainActivity : Activity(), StandaloneTaskManager.Observer {
         if (record == null) {
             taskState.text = getString(R.string.state_idle)
             taskLogs.text = ""
+            taskLogs.visibility = View.GONE
             runTaskButton.isEnabled = true
             pauseResumeButton.isEnabled = false
             cancelTaskButton.isEnabled = false
@@ -275,15 +282,20 @@ class MainActivity : Activity(), StandaloneTaskManager.Observer {
         cancelTaskButton.isEnabled = active
 
         val detail = buildString {
-            append("任务 ").append(record.id).append("：").append(record.instruction)
+            append("任务 ").append(record.id).append(" · ").append(record.instruction)
             append("\n状态：").append(record.status.label).append("（已执行 ").append(record.stepCount).append(" 步）")
             if (record.summary.isNotBlank()) append("\n进展：").append(record.summary)
             if (record.error.isNotBlank()) append("\n错误：").append(record.error)
         }
         taskState.text = detail
 
-        taskLogs.text = record.logs.takeLast(8).joinToString("\n") { log ->
-            "#${log.step} ${log.action} -> ${log.outcome}"
+        if (record.logs.isEmpty()) {
+            taskLogs.visibility = View.GONE
+        } else {
+            taskLogs.visibility = View.VISIBLE
+            taskLogs.text = record.logs.takeLast(8).joinToString("\n") { log ->
+                "#${log.step}  ${log.action}  →  ${log.outcome}"
+            }
         }
     }
 
@@ -364,25 +376,44 @@ class MainActivity : Activity(), StandaloneTaskManager.Observer {
 
     // ---- 界面刷新 ----
 
+    private fun applyBadgeStyle(view: TextView, ready: Boolean) {
+        val density = resources.displayMetrics.density
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 12f * density
+            setColor(Color.parseColor(if (ready) "#1D10A37F" else "#292011"))
+            setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor(if (ready) "#4D10A37F" else "#55F5B74F"))
+        }
+        view.background = bg
+        view.setTextColor(Color.parseColor(if (ready) "#3AD1A7" else "#F5B74F"))
+    }
+
     private fun refreshReadiness() {
         val cfg = StandaloneContainer.loadVlmConfig(this)
         val missing = buildList {
             if (!ShadowAccessibilityService.isConnected()) add(getString(R.string.label_accessibility_state))
             if (!cfg.noScreenshot && !ScreenCapture.isReady()) add(getString(R.string.label_projection_state))
         }
+        val ready = missing.isEmpty() && cfg.apiKey.isNotBlank()
+        applyBadgeStyle(readinessState, ready)
         readinessState.text = when {
-            missing.isNotEmpty() -> getString(R.string.state_missing_permissions, missing.joinToString("、"))
-            cfg.apiKey.isBlank() -> getString(R.string.state_missing_vlm_key)
-            else -> getString(R.string.state_standalone_ready)
+            missing.isNotEmpty() -> "●  " + getString(R.string.state_missing_permissions, missing.joinToString("、"))
+            cfg.apiKey.isBlank() -> "●  " + getString(R.string.state_missing_vlm_key)
+            else -> "●  " + getString(R.string.state_standalone_ready)
         }
     }
 
     private fun refresh() {
         refreshReadiness()
-        accessibilityState.text = getString(R.string.label_accessibility_state) + "：" +
-            if (ShadowAccessibilityService.isConnected()) getString(R.string.state_ready) else getString(R.string.state_missing)
-        projectionState.text = getString(R.string.label_projection_state) + "：" +
-            if (ScreenCapture.isReady()) getString(R.string.state_ready) else getString(R.string.state_missing)
+        val accOk = ShadowAccessibilityService.isConnected()
+        accessibilityState.text = getString(R.string.label_accessibility_state) + "\n" +
+            (if (accOk) "● 已就绪" else "○ 未开启")
+        accessibilityState.setTextColor(Color.parseColor(if (accOk) "#3AD1A7" else "#F1F5F8"))
+
+        val projOk = ScreenCapture.isReady()
+        projectionState.text = getString(R.string.label_projection_state) + "\n" +
+            (if (projOk) "● 已就绪" else "○ 未开启")
+        projectionState.setTextColor(Color.parseColor(if (projOk) "#3AD1A7" else "#F1F5F8"))
 
         val running = DeviceEndpointService.isRunning
         endpointState.text = getString(R.string.label_endpoint_state) + "：" +
