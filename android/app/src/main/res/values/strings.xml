@@ -2,17 +2,45 @@
 <resources>
     <string name="app_name">Shadow</string>
 
-    <string name="accessibility_service_label">Shadow 设备端点</string>
+    <string name="accessibility_service_label">Shadow 自动操作服务</string>
     <string name="accessibility_service_summary">让 Shadow 读取屏幕内容并执行点击、输入、滑动</string>
     <string name="accessibility_service_description">开启后，Shadow 才能读取当前页面的控件树（用于判断点哪里、以及判断某个按钮是不是危险动作），并代替你执行点击、长按、滑动和输入。Shadow 不会在未经确认的情况下执行付款、发送、删除这类动作。</string>
 
     <string name="title_activity_main">Shadow</string>
 
-    <string name="section_permissions">权限</string>
+    <!-- 独立模式（方案一：手机端 Core + 云端 VLM） -->
+    <string name="section_standalone">Shadow 独立助手（直连云端模型）</string>
+    <string name="hint_standalone_scope">无需电脑与 ADB：调度、风控与历史都在手机本机运行，仅把当前步页面发往你配置的云端 VLM 接口。</string>
+    <string name="hint_vlm_base_url">VLM Base URL（OpenAI 兼容），例如 https://api.openai.com/v1</string>
+    <string name="hint_vlm_api_key">VLM API Key（仅保存在本机）</string>
+    <string name="hint_vlm_model">模型名称，例如 gpt-4o / qwen-vl-max</string>
+    <string name="label_no_screenshot">无图隐私模式（仅发送 UI 控件树文本，不发送截图）</string>
+    <string name="action_test_vlm">测模型</string>
+    <string name="action_run_task">开始执行</string>
+    <string name="action_pause_task">暂停</string>
+    <string name="action_resume_task">继续</string>
+    <string name="action_cancel_task">取消</string>
+    <string name="state_testing_vlm">正在测试 VLM 连通性…</string>
+    <string name="state_idle">空闲：填好 VLM 配置、开启权限后即可下达任务</string>
+    <string name="warn_vlm_key_empty">请先填写 VLM API Key</string>
+    <string name="warn_task_already_running">已有任务正在运行，请先等待结束或取消</string>
+
+    <!-- 危险动作人工确认 -->
+    <string name="section_confirmation">⚠ 需要你确认危险动作</string>
+    <string name="action_approve">批准执行</string>
+    <string name="action_reject">拒绝并换策略</string>
+
+    <!-- 任务历史 -->
+    <string name="section_history">最近任务历史</string>
+    <string name="action_clear_history">清空历史</string>
+    <string name="state_history_empty">暂无历史记录</string>
+
+    <!-- 权限与就绪状态 -->
+    <string name="section_permissions">权限与就绪状态</string>
     <string name="label_readiness">就绪状态</string>
-    <string name="state_all_ready">就绪：权限齐、端点在跑，Core 现在可以连过来</string>
+    <string name="state_standalone_ready">就绪：权限与模型配置齐全，可以直接在本机执行任务</string>
     <string name="state_missing_permissions">还不能工作：缺 %1$s</string>
-    <string name="state_ready_endpoint_stopped">权限已就绪，但端点没启动（点下面的按钮）</string>
+    <string name="state_missing_vlm_key">权限已就绪，请先填写 VLM API Key</string>
     <string name="label_accessibility_state">辅助功能服务</string>
     <string name="label_projection_state">屏幕捕获（投屏授权）</string>
     <string name="label_endpoint_state">设备端点</string>
@@ -26,34 +54,20 @@
     <string name="action_start_endpoint">启动设备端点</string>
     <string name="action_stop_endpoint">停止设备端点</string>
     <string name="action_copy">复制</string>
+    <string name="action_toggle_legacy">展开 / 收起：PC 联调设备端点（可选）</string>
 
-    <string name="section_endpoint">给 Shadow Core 的连接信息</string>
+    <!-- 可选：路线 B 局域网设备端点 -->
+    <string name="section_endpoint">PC 联调：局域网设备端点（可选）</string>
     <string name="label_endpoint_address">地址</string>
     <string name="label_endpoint_token">令牌</string>
-    <string name="hint_endpoint_usage">在跑 Shadow Core 的机器上设置：\nSHADOW_DEVICE_BACKEND=android\nSHADOW_ANDROID_BRIDGE_URL=%1$s\nSHADOW_ANDROID_BRIDGE_TOKEN=%2$s</string>
-    <string name="warn_lan_exposure">这个端点等同于「操作这台手机」的能力。只在你信任的局域网里开启，用完请停止。令牌不要外传。</string>
+    <string name="hint_endpoint_usage">在跑 Python Core 的电脑上设置：\nSHADOW_DEVICE_BACKEND=android\nSHADOW_ANDROID_BRIDGE_URL=%1$s\nSHADOW_ANDROID_BRIDGE_TOKEN=%2$s</string>
+    <string name="warn_lan_exposure">该端点等同于「远程操作这台手机」的能力。仅在可信局域网调试时开启，用完请停止。</string>
 
-    <string name="notification_channel_name">设备端点</string>
-    <string name="notification_channel_description">Shadow 正在作为设备端点运行</string>
-    <string name="notification_title">Shadow 设备端点运行中</string>
-    <string name="notification_text">端口 %1$d，等待 Shadow Core 连接</string>
+    <string name="notification_channel_name">Shadow 后台服务</string>
+    <string name="notification_channel_description">维持屏幕捕获与后台任务运行</string>
+    <string name="notification_title">Shadow 正在运行</string>
+    <string name="notification_text">端口 %1$d，设备服务已就绪</string>
 
-    <!--
-      「远程指挥」区。注意和上面「给 Shadow Core 的连接信息」区分开：
-      那里是 **Core → 手机**（Core 连端点要填的地址令牌），
-      这里是 **手机 → Core**（手机下命令要填的地址令牌）。
-      两组值不一样，混了会出现「地址填对了但一直 401」。
-    -->
-    <string name="section_remote">远程指挥</string>
-    <string name="hint_remote_scope">Core 跑在 PC 上，这里只把指令发过去；手机仍然只负责执行。需要手机与 PC 在同一局域网。</string>
-    <string name="hint_core_url">Core 地址，例如 192.168.1.10:8000</string>
-    <string name="hint_core_token">Core 的 API 令牌（没开鉴权可留空）</string>
-    <string name="hint_command">要手机做什么，例如：打开微信给张三发「晚上开会」</string>
-    <string name="action_test_core">测连通</string>
-    <string name="action_send_command">发送给 Core</string>
-    <string name="state_testing_core">正在探活…</string>
-    <string name="state_sending">正在发给 Core…</string>
+    <string name="hint_command">要手机做什么，例如：打开设置查看当前电量</string>
     <string name="warn_command_empty">先写要手机做什么</string>
-    <string name="state_task_submitted">已提交，任务 %1$s\n正在跟踪状态…</string>
-    <string name="state_task_line">任务 %1$s\n状态：%2$s（%3$s）</string>
 </resources>

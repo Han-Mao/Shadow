@@ -93,7 +93,18 @@ python scripts/replay_task.py <task_id>
 由 `tests/test_scenarios.py` 覆盖——演示与测试用的是同一套 Runtime，区别只在
 测试用 FakeDevice 断言、脚本用 PrintedDevice 打印。
 
-## 部署到手机（可选，路线 B：设备端点）
+## 部署到手机
+
+### 独立运行模式（推荐，无需电脑 / ADB）
+
+手机本机运行 Kotlin Core（`android/.../core/`：调度、UI 树解析与定位、风险门禁、用户活动让位、SQLite 历史），直连你配置的 OpenAI 兼容云端 VLM 接口：
+
+1. 打 APK：`python android/tools/build_apk.py`（无需 Android Studio/SDK）→
+   `android/app/build/outputs/apk/debug/app-debug.apk`，装到手机。
+2. 手机：开启「辅助功能服务」与「屏幕捕获」（或勾选「无图隐私模式」仅发 UI 树）→ 填写 VLM Base URL / API Key / 模型名 → 直接输入任务开始执行。
+3. 触发高风险动作（付款、发消息、删除等）时界面会弹出确认面板，由用户决定「批准执行」或「拒绝并换策略」；用户输入密码/验证码等硬红线默认直接拦截。
+
+### 可选联调模式（路线 B：PC Core + 手机设备端点）
 
 Core 仍跑在电脑上，手机只装一个「设备端点」APK，两者走局域网 HTTP，**不需要 ADB**：
 

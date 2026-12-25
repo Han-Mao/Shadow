@@ -1,14 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  设备端点页 + 远程指挥。整体仍是一张「仪表盘」而不是聊天界面：
-  路线 B 下手机不负责编排（Scheduler / Runtime / 风险门禁都在 Core 侧），
-  这一页没有对话历史、不做多轮上下文。
-
-  两组东西要分清：
-    · 「远程指挥」        = 手机 → Core（下命令要填 Core 的地址与令牌）
-    · 「给 Core 的连接信息」= Core → 手机（端点地址与端点令牌）
-  两组值不一样，混了会出现「地址填对了但一直 401」。
--->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -20,58 +10,82 @@
         android:orientation="vertical"
         android:padding="20dp">
 
-        <!--
-          「远程指挥」：在手机上直接给 Core 下命令。
-
-          路线 B 下手机不承担编排（Core 仍在 PC 上跑 Schedule/Runtime/风险门禁），
-          这里只是一个**遥控器**——指令发给 Core，由 Core 决定怎么执行。
-          放在最上面是因为它是打开 App 后最想做的事；权限与端点的仪表盘往下翻。
-
-          ⚠️ 前提：手机要能和 PC 在同一局域网里通信，且 Core 侧开了
-          `SHADOW_API_TOKEN`（配置与「端点」那一节是**两件事**，别混：
-          端点那一节的地址是给 Core 连手机的，这里填的是手机连 Core 的）。
-        -->
+        <!-- 1. 独立模式主区（手机本机 Core + 云端 VLM） -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="@string/section_remote"
+            android:text="@string/section_standalone"
             android:textSize="18sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/hint_remote_scope"
+            android:layout_marginTop="6dp"
+            android:text="@string/hint_standalone_scope"
             android:textSize="13sp" />
 
-        <EditText
-            android:id="@+id/core_url"
+        <TextView
+            android:id="@+id/readiness_state"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:hint="@string/hint_core_url"
-            android:importantForAutofill="no"
-            android:inputType="textUri"
-            android:singleLine="true"
-            android:textSize="15sp" />
+            android:layout_marginTop="10dp"
+            android:textSize="15sp"
+            android:textStyle="bold" />
 
-        <EditText
-            android:id="@+id/core_token"
+        <!-- 危险动作确认面板（仅在 WAITING_CONFIRMATION 时展示） -->
+        <LinearLayout
+            android:id="@+id/confirmation_panel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:hint="@string/hint_core_token"
-            android:importantForAutofill="no"
-            android:inputType="textVisiblePassword"
-            android:singleLine="true"
-            android:textSize="15sp" />
+            android:layout_marginTop="14dp"
+            android:background="#33FF5252"
+            android:orientation="vertical"
+            android:padding="12dp"
+            android:visibility="gone">
 
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/section_confirmation"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/confirmation_detail"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:textSize="14sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btn_reject_action"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/action_reject" />
+
+                <Button
+                    android:id="@+id/btn_approve_action"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/action_approve" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 任务输入框与控制按钮 -->
         <EditText
             android:id="@+id/command_input"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="12dp"
             android:gravity="top|start"
             android:hint="@string/hint_command"
             android:importantForAutofill="no"
@@ -86,74 +100,136 @@
             android:orientation="horizontal">
 
             <Button
-                android:id="@+id/btn_test_core"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="@string/action_test_core" />
-
-            <Button
-                android:id="@+id/btn_send_command"
+                android:id="@+id/btn_run_task"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="2"
-                android:text="@string/action_send_command" />
+                android:text="@string/action_run_task" />
+
+            <Button
+                android:id="@+id/btn_pause_resume"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:enabled="false"
+                android:text="@string/action_pause_task" />
+
+            <Button
+                android:id="@+id/btn_cancel_task"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:enabled="false"
+                android:text="@string/action_cancel_task" />
         </LinearLayout>
 
         <TextView
-            android:id="@+id/command_state"
+            android:id="@+id/task_state"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:textIsSelectable="true"
             android:textSize="14sp" />
 
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:layout_marginTop="20dp"
-            android:background="#33FFFFFF" />
-
-        <!--
-          一站式结论（v4.2 §三 P1 的 SetupWizard）：把「能不能用了」压成一行。
-          下面那些逐项状态是给排查用的，演示现场需要的是抬头就能读出结论——
-          「还不能工作：缺 辅助功能服务、屏幕捕获」比两行「未开启」有用得多。
-        -->
         <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/label_readiness"
-            android:textSize="18sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/readiness_state"
+            android:id="@+id/task_logs"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:textSize="16sp"
-            android:textStyle="bold" />
+            android:layout_marginTop="8dp"
+            android:fontFamily="monospace"
+            android:textIsSelectable="true"
+            android:textSize="12sp" />
 
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="18dp"
             android:background="#33FFFFFF" />
 
+        <!-- 2. 云端模型配置 -->
+        <EditText
+            android:id="@+id/vlm_base_url"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:hint="@string/hint_vlm_base_url"
+            android:importantForAutofill="no"
+            android:inputType="textUri"
+            android:singleLine="true"
+            android:textSize="14sp" />
+
+        <EditText
+            android:id="@+id/vlm_api_key"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="@string/hint_vlm_api_key"
+            android:importantForAutofill="no"
+            android:inputType="textPassword"
+            android:singleLine="true"
+            android:textSize="14sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/vlm_model"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="2"
+                android:hint="@string/hint_vlm_model"
+                android:importantForAutofill="no"
+                android:inputType="text"
+                android:singleLine="true"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btn_test_vlm"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/action_test_vlm" />
+        </LinearLayout>
+
+        <CheckBox
+            android:id="@+id/chk_no_screenshot"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="@string/label_no_screenshot"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/vlm_test_state"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textSize="13sp" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="18dp"
+            android:background="#33FFFFFF" />
+
+        <!-- 3. 权限配置 -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="16dp"
             android:text="@string/section_permissions"
-            android:textSize="18sp"
+            android:textSize="17sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/accessibility_state"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:textSize="15sp" />
+            android:layout_marginTop="10dp"
+            android:textSize="14sp" />
 
         <Button
             android:id="@+id/btn_accessibility"
@@ -165,8 +241,8 @@
             android:id="@+id/projection_state"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:textSize="15sp" />
+            android:layout_marginTop="10dp"
+            android:textSize="14sp" />
 
         <Button
             android:id="@+id/btn_projection"
@@ -177,59 +253,112 @@
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:layout_marginTop="20dp"
+            android:layout_marginTop="18dp"
             android:background="#33FFFFFF" />
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:text="@string/section_endpoint"
-            android:textSize="18sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/endpoint_state"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:textSize="15sp" />
-
-        <TextView
-            android:id="@+id/endpoint_address"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:textIsSelectable="true"
-            android:textSize="15sp" />
-
-        <Button
-            android:id="@+id/btn_toggle_endpoint"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/action_start_endpoint" />
-
-        <TextView
-            android:id="@+id/endpoint_usage"
+        <!-- 4. 任务历史 -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:fontFamily="monospace"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/section_history"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btn_clear_history"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/action_clear_history" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/history_list"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
             android:textIsSelectable="true"
             android:textSize="13sp" />
 
-        <Button
-            android:id="@+id/btn_copy_usage"
+        <View
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/action_copy" />
+            android:layout_height="1dp"
+            android:layout_marginTop="18dp"
+            android:background="#33FFFFFF" />
 
-        <TextView
+        <!-- 5. 可选调试区：原有路线 B（PC 跑 Python Core + 手机当设备端点） -->
+        <Button
+            android:id="@+id/btn_toggle_legacy"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:text="@string/warn_lan_exposure"
-            android:textSize="13sp" />
+            android:layout_marginTop="14dp"
+            android:text="@string/action_toggle_legacy" />
+
+        <LinearLayout
+            android:id="@+id/legacy_endpoint_panel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/section_endpoint"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/endpoint_state"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/endpoint_address"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:textIsSelectable="true"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btn_toggle_endpoint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/action_start_endpoint" />
+
+            <TextView
+                android:id="@+id/endpoint_usage"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:fontFamily="monospace"
+                android:textIsSelectable="true"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btn_copy_usage"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/action_copy" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="@string/warn_lan_exposure"
+                android:textSize="12sp" />
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>
